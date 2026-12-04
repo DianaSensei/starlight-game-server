@@ -4,6 +4,7 @@
  *
  *   PORT=8788 HOST=0.0.0.0 npm run host
  *
+ * Players and the world are saved under DATA_DIR (default ./data) and come back after a restart.
  * Listens on loopback unless HOST says otherwise, so it is never opened to the
  * network by accident.
  */
@@ -13,6 +14,7 @@ import { Room } from '@starlight/server-core';
 import { newVillage } from '@starlight/sim/village';
 import { buildVillage, walkable } from '@starlight/sim/world/world';
 import { attachGameSocket } from './gameSocket';
+import { FileStore } from './fileStore';
 
 const port = Number(process.env.PORT ?? 8788);
 const host = process.env.HOST ?? '127.0.0.1';
@@ -26,6 +28,7 @@ const room = new Room({
   nodes: world.nodes,
   walkable: (x, y) => walkable(world, x, y),
   spawn: world.spawn,
+  store: new FileStore(process.env.DATA_DIR ?? './data'),
 });
 
 const http = createServer((_req, res) => {
@@ -34,3 +37,10 @@ const http = createServer((_req, res) => {
 });
 attachGameSocket(http, { room });
 http.listen(port, host, () => console.log(`Starlight host on ws://${host}:${port}/ws (protocol 2, ${room.maxPlayers} player max)`));
+
+for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(sig, () => {
+    room.flush();
+    process.exit(0);
+  });
+}
