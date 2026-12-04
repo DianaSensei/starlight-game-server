@@ -1,3 +1,4 @@
+import type { Prefs } from '@starlight/net-protocol';
 import type { PlayerState, WorldState } from '@starlight/sim/stateSplit';
 
 /** A player as kept between connections. */
@@ -8,6 +9,8 @@ export interface StoredPlayer {
   /** Server clock (ms) when this was saved, to catch the player up on return. */
   savedAtMs: number;
   state: PlayerState;
+  /** Settings the client keeps with the character (older saves have none). */
+  prefs?: Prefs;
 }
 
 /**
