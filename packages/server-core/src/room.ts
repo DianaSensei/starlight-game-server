@@ -14,7 +14,7 @@
  */
 import type { Content } from '@starlight/content/content';
 import { anchorFor, isInReach } from '@starlight/sim/anchors';
-import { COMMAND_KINDS, PROTOCOL_VERSION, parseClientMessage, type ClientMessage, type PlayerView, type ServerMessage } from '@starlight/net-protocol';
+import { COMMAND_KINDS, PROTOCOL_VERSION, parseClientMessage, type ClientMessage, type PlayerView, type Prefs, type ServerMessage } from '@starlight/net-protocol';
 import { mergeState, splitState, type PlayerState, type WorldState } from '@starlight/sim/stateSplit';
 import { act, advance, type NodeSpot, type VillageState } from '@starlight/sim/village';
 import type { RoomStore } from './store';
@@ -70,6 +70,8 @@ interface Player {
   lastSaved: string;
   /** When each combat result was last accepted (ms), for COMBAT_MIN_GAP_MS. */
   lastCombat: Record<string, number>;
+  /** The player's own settings (HUD places, zoom), kept with the character. */
+  prefs: Prefs;
 }
 
 export class Room {
@@ -149,8 +151,8 @@ export class Room {
   private save(p: Player): void {
     const store = this.opts.store;
     if (!store || !p.key) return;
-    const stored = { name: p.name, x: p.x, y: p.y, savedAtMs: this.opts.now(), state: p.state };
-    const json = JSON.stringify({ x: p.x, y: p.y, state: p.state });
+    const stored = { name: p.name, x: p.x, y: p.y, savedAtMs: this.opts.now(), state: p.state, prefs: p.prefs };
+    const json = JSON.stringify({ x: p.x, y: p.y, state: p.state, prefs: p.prefs });
     if (json === p.lastSaved) return;
     p.lastSaved = json;
     try {
@@ -172,6 +174,10 @@ export class Room {
     if (msg.t === 'hello') return this.join(id, msg.v, msg.name, msg.resume);
     const p = this.players.get(id);
     if (!p) return [this.err(id, 'not-joined', 'send hello first')];
+    if (msg.t === 'prefs') {
+      p.prefs = msg.prefs;
+      return [];
+    }
     if (msg.t === 'move') return this.move(p, msg.seq, msg.x, msg.y);
     return this.command(p, msg.seq, msg.action);
   }
@@ -211,9 +217,9 @@ export class Room {
       y = stored.y;
       resumed = true;
     }
-    const player: Player = { id, name, state, x, y, lastMoveMs: now, lastSent: '', lastPresence: '', key, lastSaved: '', lastCombat: {} };
+    const player: Player = { id, name, state, x, y, lastMoveMs: now, lastSent: '', lastPresence: '', key, lastSaved: '', lastCombat: {}, prefs: stored?.prefs ?? {} };
     this.players.set(id, player);
-    return [...out, { to: id, msg: { t: 'welcome', v: PROTOCOL_VERSION, playerId: id, tickMs: this.tickMs, x, y, resumed } }, this.snapshot(player)];
+    return [...out, { to: id, msg: { t: 'welcome', v: PROTOCOL_VERSION, playerId: id, tickMs: this.tickMs, x, y, resumed, ...(Object.keys(player.prefs).length ? { prefs: player.prefs } : {}) } }, this.snapshot(player)];
   }
 
   private move(p: Player, seq: number, x: number, y: number): Outbound[] {

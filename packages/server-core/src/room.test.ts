@@ -230,6 +230,15 @@ describe('Room with several players', () => {
       expect(of(hi('c3', 'otherkey123456'), 'welcome')[0].resumed).toBeFalsy();
     });
 
+    it('keeps the player settings with the character and hands them back on return', () => {
+      const { hi, send, room, of } = rig();
+      expect(of(hi('c1'), 'welcome')[0].prefs).toBeUndefined();
+      send('c1', { t: 'prefs', prefs: { 'starlight-world:hud:goals': '{"x":3,"y":4}' } });
+      room.leave('c1');
+      expect(of(hi('c2'), 'welcome')[0].prefs).toEqual({ 'starlight-world:hud:goals': '{"x":3,"y":4}' });
+      expect(of(hi('c3', 'otherkey123456'), 'welcome')[0].prefs).toBeUndefined();
+    });
+
     it('the same key joining twice takes over from the old connection', () => {
       const { hi, of, room } = rig();
       hi('c1');
