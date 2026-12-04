@@ -8,6 +8,8 @@ export interface StoredPlayer {
   /** Server clock (ms) when this was saved, to catch the player up on return. */
   savedAtMs: number;
   state: PlayerState;
+  /** The player's own settings (HUD places, zoom, …): key → JSON text. Kept even when the game state is not. */
+  prefs?: Record<string, string>;
 }
 
 /**

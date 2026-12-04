@@ -230,6 +230,19 @@ describe('Room with several players', () => {
       expect(of(hi('c3', 'otherkey123456'), 'welcome')[0].resumed).toBeFalsy();
     });
 
+    it('keeps the settings of a key: merged, saved at once, forgotten with null, given back on return, capped', () => {
+      const { hi, send, room, of, store } = rig();
+      expect(of(hi('c1'), 'welcome')[0].prefs).toBeUndefined();
+      send('c1', { t: 'prefs', values: { 'hud:goals': '{"x":4,"y":5}', zoom: '3' } });
+      expect(store.players.get('secretkey1234')?.prefs).toEqual({ 'hud:goals': '{"x":4,"y":5}', zoom: '3' }); // before anyone leaves
+      send('c1', { t: 'prefs', values: { zoom: null, 'pref:minimap': 'true' } });
+      room.leave('c1');
+      expect(of(hi('c2'), 'welcome')[0].prefs).toEqual({ 'hud:goals': '{"x":4,"y":5}', 'pref:minimap': 'true' });
+      expect(of(hi('c3', 'otherkey123456'), 'welcome')[0].prefs).toBeUndefined();
+      for (let i = 0; i < 12; i++) send('c2', { t: 'prefs', values: { [`k${i * 6}`]: 'x', [`k${i * 6 + 1}`]: 'x', [`k${i * 6 + 2}`]: 'x', [`k${i * 6 + 3}`]: 'x', [`k${i * 6 + 4}`]: 'x', [`k${i * 6 + 5}`]: 'x' } });
+      expect(Object.keys(store.players.get('secretkey1234')!.prefs!).length).toBeLessThanOrEqual(64);
+    });
+
     it('the same key joining twice takes over from the old connection', () => {
       const { hi, of, room } = rig();
       hi('c1');

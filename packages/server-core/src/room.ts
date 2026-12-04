@@ -14,7 +14,7 @@
  */
 import type { Content } from '@starlight/content/content';
 import { anchorFor, isInReach } from '@starlight/sim/anchors';
-import { COMMAND_KINDS, PROTOCOL_VERSION, parseClientMessage, type ClientMessage, type PlayerView, type ServerMessage } from '@starlight/net-protocol';
+import { COMMAND_KINDS, MAX_PREFS_STORED, PROTOCOL_VERSION, parseClientMessage, type ClientMessage, type PlayerView, type ServerMessage } from '@starlight/net-protocol';
 import { mergeState, splitState, type PlayerState, type WorldState } from '@starlight/sim/stateSplit';
 import { act, advance, type NodeSpot, type VillageState } from '@starlight/sim/village';
 import type { RoomStore } from './store';
@@ -70,6 +70,8 @@ interface Player {
   lastSaved: string;
   /** When each combat result was last accepted (ms), for COMBAT_MIN_GAP_MS. */
   lastCombat: Record<string, number>;
+  /** The player's settings, stored with them. */
+  prefs: Record<string, string>;
 }
 
 export class Room {
@@ -149,8 +151,8 @@ export class Room {
   private save(p: Player): void {
     const store = this.opts.store;
     if (!store || !p.key) return;
-    const stored = { name: p.name, x: p.x, y: p.y, savedAtMs: this.opts.now(), state: p.state };
-    const json = JSON.stringify({ x: p.x, y: p.y, state: p.state });
+    const stored = { name: p.name, x: p.x, y: p.y, savedAtMs: this.opts.now(), state: p.state, prefs: p.prefs };
+    const json = JSON.stringify({ x: p.x, y: p.y, state: p.state, prefs: p.prefs });
     if (json === p.lastSaved) return;
     p.lastSaved = json;
     try {
@@ -173,6 +175,7 @@ export class Room {
     const p = this.players.get(id);
     if (!p) return [this.err(id, 'not-joined', 'send hello first')];
     if (msg.t === 'move') return this.move(p, msg.seq, msg.x, msg.y);
+    if (msg.t === 'prefs') return this.setPrefs(p, msg.values);
     return this.command(p, msg.seq, msg.action);
   }
 
@@ -199,6 +202,7 @@ export class Room {
     let y = spawn.y;
     let resumed = false;
     const stored = key ? this.opts.store!.loadPlayer(key) : null;
+    const prefs = stored?.prefs && typeof stored.prefs === 'object' ? { ...stored.prefs } : {};
     if (stored && mergeState(this.world, stored.state).v === mergeState(this.world, fresh).v) {
       // Catch the player up on the time they were away, the way offline progress works.
       const away = Math.min(Math.max(0, now - stored.savedAtMs), 7 * 24 * 3600_000);
@@ -211,9 +215,19 @@ export class Room {
       y = stored.y;
       resumed = true;
     }
-    const player: Player = { id, name, state, x, y, lastMoveMs: now, lastSent: '', lastPresence: '', key, lastSaved: '', lastCombat: {} };
+    const player: Player = { id, name, state, x, y, lastMoveMs: now, lastSent: '', lastPresence: '', key, lastSaved: '', lastCombat: {}, prefs };
     this.players.set(id, player);
-    return [...out, { to: id, msg: { t: 'welcome', v: PROTOCOL_VERSION, playerId: id, tickMs: this.tickMs, x, y, resumed } }, this.snapshot(player)];
+    return [...out, { to: id, msg: { t: 'welcome', v: PROTOCOL_VERSION, playerId: id, tickMs: this.tickMs, x, y, resumed, ...(Object.keys(prefs).length ? { prefs } : {}) } }, this.snapshot(player)];
+  }
+
+  /** Merges the player's settings (null forgets a key) and saves them at once: they are rare and small, and a crash should not lose a moved panel. */
+  private setPrefs(p: Player, values: Record<string, string | null>): Outbound[] {
+    for (const [k, v] of Object.entries(values)) {
+      if (v === null) delete p.prefs[k];
+      else if (k in p.prefs || Object.keys(p.prefs).length < MAX_PREFS_STORED) p.prefs[k] = v;
+    }
+    this.save(p);
+    return [];
   }
 
   private move(p: Player, seq: number, x: number, y: number): Outbound[] {
