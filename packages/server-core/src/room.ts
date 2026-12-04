@@ -244,7 +244,7 @@ export class Room {
       if (t - (p.lastCombat[action.kind] ?? -Infinity) < gap) return fail('Quá nhanh.');
       p.lastCombat[action.kind] = t;
     }
-    if (!isInReach(anchorFor(action, this.opts.content), p.x, p.y)) return fail('Đứng gần hơn để nói chuyện hoặc giao dịch.');
+    if (!isInReach(anchorFor(action, this.opts.content), p.x, p.y)) return fail(action.kind === 'defeat' || action.kind === 'hurt' ? 'Quái này không ở gần bạn.' : action.kind === 'openChest' ? 'Rương này không ở gần bạn.' : 'Đứng gần hơn để nói chuyện hoặc giao dịch.');
     let r: ReturnType<typeof act>;
     try {
       r = act(mergeState(this.world, p.state), action, this.opts.content);
