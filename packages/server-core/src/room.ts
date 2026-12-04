@@ -13,6 +13,7 @@
  * the same tree are ordered by arrival: the second finds it empty.
  */
 import type { Content } from '@starlight/content/content';
+import { anchorFor, isInReach } from '@starlight/sim/anchors';
 import { COMMAND_KINDS, PROTOCOL_VERSION, parseClientMessage, type ClientMessage, type PlayerView, type ServerMessage } from '@starlight/net-protocol';
 import { mergeState, splitState, type PlayerState, type WorldState } from '@starlight/sim/stateSplit';
 import { act, advance, type NodeSpot, type VillageState } from '@starlight/sim/village';
@@ -158,6 +159,7 @@ export class Room {
       if (!spot) return fail('Không có gì để khai thác ở đây.');
       if (Math.hypot(spot.x - p.x, spot.y - p.y) > GATHER_RANGE) return fail('Đứng gần hơn để khai thác.');
     }
+    if (!isInReach(anchorFor(action, this.opts.content), p.x, p.y)) return fail('Đứng gần hơn để nói chuyện hoặc giao dịch.');
     let r: ReturnType<typeof act>;
     try {
       r = act(mergeState(this.world, p.state), action, this.opts.content);
