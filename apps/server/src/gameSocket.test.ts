@@ -14,7 +14,7 @@ const NODES = buildVillage().nodes;
 let http: Server;
 let gs: GameSocket;
 
-async function start(opts: { maxMessagesPerSecond?: number; allowedOrigins?: string[]; tickMs?: number } = {}) {
+async function start(opts: { maxMessagesPerSecond?: number; allowedOrigins?: string[]; tickMs?: number; heartbeatMs?: number } = {}) {
   const room = new Room({
     content: CONTENT,
     now: () => Date.now(),
@@ -56,6 +56,25 @@ function client(url: string, headers?: Record<string, string>) {
 }
 
 describe('game socket (real WebSocket)', () => {
+  it('drops a connection that stops answering pings and frees its slot', async () => {
+    const url = await start({ heartbeatMs: 40 });
+    const dead = new WebSocket(`${url}/ws`, { autoPong: false });
+    const closed = new Promise<void>((r) => dead.on('close', () => r()));
+    await new Promise<void>((r) => dead.on('open', () => r()));
+    dead.send(JSON.stringify({ t: 'hello', v: PROTOCOL_VERSION, name: 'Ghost' }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(gs.connections).toBe(1);
+    await Promise.race([closed, new Promise((_, rej) => setTimeout(() => rej(new Error('never dropped')), 1500))]);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(gs.connections).toBe(0);
+    // maxPlayers is 1 here: the next player gets the slot the ghost held
+    const live = client(`${url}/ws`);
+    await live.open;
+    live.send({ t: 'hello', v: PROTOCOL_VERSION, name: 'Mai' });
+    await live.next('welcome');
+    live.ws.close();
+  });
+
   it('hello, snapshot, a farm command and its result', async () => {
     const url = await start();
     const c = client(`${url}/ws`);
