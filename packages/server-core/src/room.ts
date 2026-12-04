@@ -204,6 +204,20 @@ export class Room {
     return out;
   }
 
+  /**
+   * Who is where, between ticks. The world ticks about once a second, but
+   * players need to see each other move smoothly, so the host calls this a
+   * few times a second. Sends only to players whose view changed.
+   */
+  presenceTick(): Outbound[] {
+    const out: Outbound[] = [];
+    for (const p of this.players.values()) {
+      const pres = this.presence(p);
+      if (pres) out.push(pres);
+    }
+    return out;
+  }
+
   private store(p: Player, s: VillageState): void {
     const { world, player } = splitState(s);
     this.world = world;

@@ -19,6 +19,8 @@ export interface GameSocketOptions {
   maxMessagesPerSecond?: number;
   /** Total simultaneous sockets (joined or not). */
   maxConnections?: number;
+  /** How often positions of other players are sent, in ms (default 100). */
+  presenceMs?: number;
 }
 
 export interface GameSocket {
@@ -75,6 +77,9 @@ export function attachGameSocket(http: Server, opts: GameSocketOptions): GameSoc
 
   const timer = setInterval(() => deliver(room.tick()), room.tickMs);
   timer.unref();
+  // Positions go out faster than the world ticks, so other players glide instead of stepping once a second.
+  const presenceTimer = setInterval(() => deliver(room.presenceTick()), opts.presenceMs ?? 100);
+  presenceTimer.unref();
 
   return {
     get connections() {
@@ -82,6 +87,7 @@ export function attachGameSocket(http: Server, opts: GameSocketOptions): GameSoc
     },
     async close() {
       clearInterval(timer);
+      clearInterval(presenceTimer);
       http.off('upgrade', onUpgrade);
       for (const ws of sockets.values()) ws.terminate();
       await new Promise<void>((r) => wss.close(() => r()));
