@@ -17,6 +17,7 @@ import { anchorFor, isInReach } from '@starlight/sim/anchors';
 import { COMMAND_KINDS, PROTOCOL_VERSION, parseClientMessage, type ClientMessage, type PlayerView, type ServerMessage } from '@starlight/net-protocol';
 import { mergeState, splitState, type PlayerState, type WorldState } from '@starlight/sim/stateSplit';
 import { act, advance, type NodeSpot, type VillageState } from '@starlight/sim/village';
+import type { RoomStore } from './store';
 
 /** Fastest a player may travel, tiles per second (the client's MAX_SPEED is 5.4). */
 export const MAX_MOVE_SPEED = 5.4;
@@ -43,6 +44,10 @@ export interface RoomOptions {
   walkable?: (tx: number, ty: number) => boolean;
   /** Where a new player appears. */
   spawn?: { x: number; y: number };
+  /** Keeps players and the world between connections and restarts. Without it a dropped player is gone. */
+  store?: RoomStore;
+  /** Save changed players and the world every this many ticks (default 30). */
+  autosaveEveryTicks?: number;
 }
 
 export type Outbound = { to: string; msg: ServerMessage };
@@ -57,6 +62,10 @@ interface Player {
   /** JSON of the last state / presence sent, to skip identical messages. */
   lastSent: string;
   lastPresence: string;
+  /** The player's secret from `hello.resume`; players without one are never saved. */
+  key?: string;
+  /** JSON of what was last saved, to skip identical saves. */
+  lastSaved: string;
 }
 
 export class Room {
@@ -74,7 +83,9 @@ export class Room {
     this.tickMs = opts.tickMs ?? 1000;
     this.maxPlayers = opts.maxPlayers ?? 4;
     const seed = splitState(opts.newState());
-    this.world = seed.world;
+    // A world from an earlier run goes on where it left off (unless the rules changed shape).
+    const kept = opts.store?.loadWorld() ?? null;
+    this.world = kept && kept.v === seed.world.v ? kept : seed.world;
     this.template = seed.player;
     this.nodeSpots = new Map((opts.nodes ?? []).map((n) => [n.id, n]));
     this.lastTickMs = opts.now();
@@ -106,7 +117,43 @@ export class Room {
 
   /** A connection id is gone: drop the player. (Persistence hooks in here later.) */
   leave(id: string): void {
+    const p = this.players.get(id);
+    if (p) this.save(p);
     this.players.delete(id);
+  }
+
+  /** Write everyone and the world to the store (call before shutting down). */
+  flush(): void {
+    for (const p of this.players.values()) this.save(p);
+    this.saveWorld();
+  }
+
+  private lastWorldSaved = '';
+  private saveWorld(): void {
+    const store = this.opts.store;
+    if (!store) return;
+    const json = JSON.stringify(this.world);
+    if (json === this.lastWorldSaved) return;
+    this.lastWorldSaved = json;
+    try {
+      store.saveWorld(this.world);
+    } catch (e) {
+      console.error('could not save the world:', e);
+    }
+  }
+
+  private save(p: Player): void {
+    const store = this.opts.store;
+    if (!store || !p.key) return;
+    const stored = { name: p.name, x: p.x, y: p.y, savedAtMs: this.opts.now(), state: p.state };
+    const json = JSON.stringify({ x: p.x, y: p.y, state: p.state });
+    if (json === p.lastSaved) return;
+    p.lastSaved = json;
+    try {
+      store.savePlayer(p.key, stored);
+    } catch (e) {
+      console.error('could not save a player:', e);
+    }
   }
 
   /** Handle one raw message from connection `id`. */
@@ -118,23 +165,51 @@ export class Room {
 
   private handle(id: string, msg: ClientMessage): Outbound[] {
     if (msg.t === 'ping') return [{ to: id, msg: { t: 'pong', n: msg.n } }];
-    if (msg.t === 'hello') return this.join(id, msg.v, msg.name);
+    if (msg.t === 'hello') return this.join(id, msg.v, msg.name, msg.resume);
     const p = this.players.get(id);
     if (!p) return [this.err(id, 'not-joined', 'send hello first')];
     if (msg.t === 'move') return this.move(p, msg.seq, msg.x, msg.y);
     return this.command(p, msg.seq, msg.action);
   }
 
-  private join(id: string, v: number, name: string): Outbound[] {
+  private join(id: string, v: number, name: string, resume?: string): Outbound[] {
     if (this.players.has(id)) return [this.err(id, 'bad-message', 'already joined')];
     if (v !== PROTOCOL_VERSION) return [this.err(id, 'version', `server speaks protocol ${PROTOCOL_VERSION}, client sent ${v}`)];
-    if (this.players.size >= this.maxPlayers) return [this.err(id, 'room-full', 'room is full')];
+    const out: Outbound[] = [];
+    const key = this.opts.store ? resume : undefined;
+    // The same player signing in again (a new tab, or a connection we have not noticed is dead) takes over.
+    if (key) {
+      for (const q of [...this.players.values()]) {
+        if (q.key !== key) continue;
+        this.save(q);
+        this.players.delete(q.id);
+        out.push(this.err(q.id, 'forbidden', 'Người chơi này vừa đăng nhập ở nơi khác.'));
+      }
+    }
+    if (this.players.size >= this.maxPlayers) return [...out, this.err(id, 'room-full', 'room is full')];
     const spawn = this.opts.spawn ?? { x: 12, y: 14 };
-    const player: Player = {
-      id, name, state: splitState(this.opts.newState()).player, x: spawn.x, y: spawn.y, lastMoveMs: this.opts.now(), lastSent: '', lastPresence: '',
-    };
+    const now = this.opts.now();
+    const fresh = splitState(this.opts.newState()).player;
+    let state = fresh;
+    let x = spawn.x;
+    let y = spawn.y;
+    let resumed = false;
+    const stored = key ? this.opts.store!.loadPlayer(key) : null;
+    if (stored && mergeState(this.world, stored.state).v === mergeState(this.world, fresh).v) {
+      // Catch the player up on the time they were away, the way offline progress works.
+      const away = Math.min(Math.max(0, now - stored.savedAtMs), 7 * 24 * 3600_000);
+      try {
+        state = away > 0 ? splitState(advance(mergeState(this.world, stored.state), away, this.opts.content).state).player : stored.state;
+      } catch {
+        state = stored.state;
+      }
+      x = stored.x;
+      y = stored.y;
+      resumed = true;
+    }
+    const player: Player = { id, name, state, x, y, lastMoveMs: now, lastSent: '', lastPresence: '', key, lastSaved: '' };
     this.players.set(id, player);
-    return [{ to: id, msg: { t: 'welcome', v: PROTOCOL_VERSION, playerId: id, tickMs: this.tickMs } }, this.snapshot(player)];
+    return [...out, { to: id, msg: { t: 'welcome', v: PROTOCOL_VERSION, playerId: id, tickMs: this.tickMs, x, y, resumed } }, this.snapshot(player)];
   }
 
   private move(p: Player, seq: number, x: number, y: number): Outbound[] {
@@ -194,6 +269,10 @@ export class Room {
         if (r.events.length) out.push({ to: p.id, msg: { t: 'events', tick: this.tickNo, events: r.events } });
       }
       this.world = splitState(advance(mergeState(w0, this.template), dt, content).state).world;
+    }
+    if (this.opts.store && this.tickNo % (this.opts.autosaveEveryTicks ?? 30) === 0) {
+      for (const p of this.players.values()) this.save(p);
+      this.saveWorld();
     }
     for (const p of this.players.values()) {
       const snap = this.snapshot(p, true);

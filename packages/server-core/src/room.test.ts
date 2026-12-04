@@ -3,7 +3,7 @@ import { CONTENT } from '@starlight/content/content';
 import { PROTOCOL_VERSION, type ServerMessage } from '@starlight/net-protocol';
 import { act, advance, newVillage, type Action } from '@starlight/sim/village';
 import { buildVillage } from '@starlight/sim/world/world';
-import { Room, type Outbound } from './index';
+import { MemoryStore, Room, type Outbound } from './index';
 
 const NODES = buildVillage().nodes;
 const PARCELS = [{ id: 'home', x0: 0, y0: 0, w: 4, h: 4, starter: true }];
@@ -209,5 +209,41 @@ describe('Room with several players', () => {
     expect(room.worldState.gameMs).toBeGreaterThan(before);
     hello('a');
     void send;
+  });
+
+  describe('resume', () => {
+    const rig = (maxPlayers = 2) => {
+      const store = new MemoryStore();
+      const s = setup(maxPlayers, { store });
+      const hi = (id: string, key = 'secretkey1234') => s.send(id, { t: 'hello', v: PROTOCOL_VERSION, name: 'Mai', resume: key });
+      return { ...s, store, hi };
+    };
+
+    it('a returning key gets its field and position back; a new key starts fresh', () => {
+      const { hi, send, room, of } = rig();
+      expect(of(hi('c1'), 'welcome')[0].resumed).toBeFalsy();
+      send('c1', { t: 'move', seq: 1, x: 12.5, y: 14 });
+      send('c1', { t: 'cmd', seq: 2, action: { kind: 'till', x: 0, y: 0 } });
+      room.leave('c1');
+      const out = hi('c2');
+      expect(of(out, 'welcome')[0]).toMatchObject({ resumed: true, x: 12.5, y: 14 });
+      expect(of(hi('c3', 'otherkey123456'), 'welcome')[0].resumed).toBeFalsy();
+    });
+
+    it('the same key joining twice takes over from the old connection', () => {
+      const { hi, of, room } = rig();
+      hi('c1');
+      const out = hi('c2');
+      expect(of(out, 'welcome')[0].playerId).toBe('c2');
+      expect(room.playerCount).toBe(1);
+    });
+
+    it('flush persists the world, and autosave keeps players while connected', () => {
+      const { hi, room, store } = rig();
+      hi('c1');
+      room.flush();
+      expect(store.world).not.toBeNull();
+      expect(store.players.get('secretkey1234')).toBeTruthy();
+    });
   });
 });
