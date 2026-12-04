@@ -21,7 +21,7 @@ const world = buildVillage();
 const room = new Room({
   content: CONTENT,
   now: () => Date.now(),
-  newState: () => newVillage(CONTENT, [{ id: 'home', x0: 0, y0: 0, w: 4, h: 4, starter: true }], Date.now() % 1_000_000, Date.now(), world.nodes),
+  newState: () => newVillage(CONTENT, world.parcels, Date.now() % 1_000_000, Date.now(), world.nodes),
   maxPlayers: Number(process.env.MAX_PLAYERS ?? 4),
   nodes: world.nodes,
   walkable: (x, y) => walkable(world, x, y),

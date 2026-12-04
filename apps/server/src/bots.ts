@@ -46,7 +46,7 @@ export async function runBots(bots: number, seconds: number, tickMs = 1000): Pro
     nodes: world.nodes,
     walkable: (x, y) => walkable(world, x, y),
     spawn: world.spawn,
-    newState: () => newVillage(CONTENT, [{ id: 'home', x0: 0, y0: 0, w: 4, h: 4, starter: true }], 7, Date.now(), world.nodes),
+    newState: () => newVillage(CONTENT, world.parcels, 7, Date.now(), world.nodes),
   });
   const tickTimes: number[] = [];
   const realTick = room.tick.bind(room);
@@ -91,8 +91,11 @@ export async function runBots(bots: number, seconds: number, tickMs = 1000): Pro
             ws.send(JSON.stringify({ t: 'move', seq: ++seq, x, y }));
           }, 200));
           timers.push(setInterval(() => {
-            const k = Math.floor(rand() * 4);
-            const action = [{ kind: 'till', x: k, y: 0 }, { kind: 'buy', crop: 'turnip', qty: 1 }, { kind: 'plant', x: k, y: 0, crop: 'turnip' }, { kind: 'water', x: k, y: 0 }][Math.floor(rand() * 4)];
+            // The home plot is where the map puts it (not at 0,0).
+            const home = world.parcels[0];
+            const fx = home.x0 + Math.floor(rand() * 4);
+            const fy = home.y0;
+            const action = [{ kind: 'till', x: fx, y: fy }, { kind: 'buy', crop: 'turnip', qty: 1 }, { kind: 'plant', x: fx, y: fy, crop: 'turnip' }, { kind: 'water', x: fx, y: fy }][Math.floor(rand() * 4)];
             ws.send(JSON.stringify({ t: 'cmd', seq: ++seq, action }));
           }, 2000));
         } else if (m.t === 'error') {
