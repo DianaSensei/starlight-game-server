@@ -1,0 +1,23 @@
+{
+  "name": "starlight-game-server",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Authoritative game server for Starlight World (rooms, WebSocket, bots). Game rules come from the starlight-world submodule.",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "host": "esbuild apps/server/src/host.ts --bundle --platform=node --format=esm --external:ws --loader:.json=json --tsconfig=tsconfig.json --outfile=dist/host.mjs --log-level=error && node dist/host.mjs",
+    "bots": "esbuild apps/server/src/bots.ts --bundle --platform=node --format=esm --external:ws --loader:.json=json --tsconfig=tsconfig.json --outfile=dist/bots.mjs --log-level=error && node dist/bots.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@types/ws": "^8.18.1",
+    "esbuild": "^0.25.0",
+    "typescript": "^7.0.2",
+    "vitest": "^3.2.4"
+  }
+}

@@ -1,0 +1,3 @@
+[submodule "vendor/starlight-world"]
+	path = vendor/starlight-world
+	url = https://github.com/DianaSensei/starlight-world

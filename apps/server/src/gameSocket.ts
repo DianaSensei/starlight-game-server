@@ -1,0 +1,90 @@
+/**
+ * WebSocket front door for a `Room` (online M2b). Owns sockets, timers and
+ * abuse limits; all game rules stay in `@starlight/server-core`.
+ */
+import { randomBytes } from 'node:crypto';
+import type { IncomingMessage, Server } from 'node:http';
+import type { Duplex } from 'node:stream';
+import { WebSocketServer, type WebSocket } from 'ws';
+import { encode, MAX_MESSAGE_CHARS } from '@starlight/net-protocol';
+import { Room, type Outbound } from '@starlight/server-core';
+
+export interface GameSocketOptions {
+  room: Room;
+  /** URL path that upgrades to a game socket. */
+  path?: string;
+  /** Allowed `Origin` header values. Omit to accept any (LAN host); set it for a public server. */
+  allowedOrigins?: string[];
+  /** Messages per second one connection may send before it is closed. */
+  maxMessagesPerSecond?: number;
+  /** Total simultaneous sockets (joined or not). */
+  maxConnections?: number;
+}
+
+export interface GameSocket {
+  close(): Promise<void>;
+  readonly connections: number;
+}
+
+export function attachGameSocket(http: Server, opts: GameSocketOptions): GameSocket {
+  const { room, path = '/ws', allowedOrigins, maxMessagesPerSecond = 30, maxConnections = 64 } = opts;
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_CHARS * 4 });
+  const sockets = new Map<string, WebSocket>();
+
+  const deliver = (out: Outbound[]) => {
+    for (const { to, msg } of out) {
+      const ws = sockets.get(to);
+      if (ws && ws.readyState === ws.OPEN) ws.send(encode(msg));
+    }
+  };
+
+  const onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    const url = new URL(req.url ?? '/', 'http://x');
+    const refuse = (code: number, text: string) => {
+      socket.write(`HTTP/1.1 ${code} ${text}\r\nConnection: close\r\n\r\n`);
+      socket.destroy();
+    };
+    if (url.pathname !== path) return refuse(404, 'Not Found');
+    if (allowedOrigins && !allowedOrigins.includes(req.headers.origin ?? '')) return refuse(403, 'Forbidden');
+    if (sockets.size >= maxConnections) return refuse(503, 'Service Unavailable');
+    wss.handleUpgrade(req, socket, head, (ws) => onConnection(ws));
+  };
+  http.on('upgrade', onUpgrade);
+
+  function onConnection(ws: WebSocket) {
+    const id = randomBytes(8).toString('hex');
+    sockets.set(id, ws);
+    let windowStart = Date.now();
+    let count = 0;
+    ws.on('message', (data, isBinary) => {
+      const now = Date.now();
+      if (now - windowStart >= 1000) {
+        windowStart = now;
+        count = 0;
+      }
+      if (++count > maxMessagesPerSecond) return ws.close(1008, 'rate limit');
+      if (isBinary) return ws.close(1003, 'text only');
+      deliver(room.receive(id, data.toString('utf8')));
+    });
+    ws.on('close', () => {
+      sockets.delete(id);
+      room.leave(id);
+    });
+    ws.on('error', () => ws.terminate());
+  }
+
+  const timer = setInterval(() => deliver(room.tick()), room.tickMs);
+  timer.unref();
+
+  return {
+    get connections() {
+      return sockets.size;
+    },
+    async close() {
+      clearInterval(timer);
+      http.off('upgrade', onUpgrade);
+      for (const ws of sockets.values()) ws.terminate();
+      await new Promise<void>((r) => wss.close(() => r()));
+    },
+  };
+}

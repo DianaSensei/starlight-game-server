@@ -1,0 +1,190 @@
+import { describe, expect, it } from 'vitest';
+import { CONTENT } from '@starlight/content/content';
+import { PROTOCOL_VERSION, type ServerMessage } from '@starlight/net-protocol';
+import { act, advance, newVillage, type Action } from '@starlight/sim/village';
+import { buildVillage } from '@starlight/sim/world/world';
+import { Room, type Outbound } from './index';
+
+const NODES = buildVillage().nodes;
+const PARCELS = [{ id: 'home', x0: 0, y0: 0, w: 4, h: 4, starter: true }];
+const fresh = () => newVillage(CONTENT, PARCELS, 11, 0, NODES);
+
+function setup(maxPlayers = 1, extra: Partial<ConstructorParameters<typeof Room>[0]> = {}) {
+  const clock = { t: 0 };
+  const room = new Room({ content: CONTENT, newState: fresh, now: () => clock.t, maxPlayers, ...extra });
+  const send = (id: string, m: unknown) => room.receive(id, JSON.stringify(m));
+  const of = <T extends ServerMessage['t']>(out: Outbound[], t: T) => out.filter((o) => o.msg.t === t).map((o) => o.msg as Extract<ServerMessage, { t: T }>);
+  const hello = (id = 'c1') => send(id, { t: 'hello', v: PROTOCOL_VERSION, name: 'Tester' });
+  return { room, clock, send, of, hello };
+}
+
+describe('Room', () => {
+  it('welcomes a player with a full snapshot', () => {
+    const { hello, of } = setup();
+    const out = hello();
+    expect(of(out, 'welcome')[0].playerId).toBe('c1');
+    expect(of(out, 'snapshot')[0].state.seed).toBe(11);
+  });
+
+  it('refuses commands before hello, wrong protocol version, junk and a second player', () => {
+    const { send, hello, of } = setup();
+    expect(of(send('c1', { t: 'cmd', seq: 1, action: { kind: 'till', x: 0, y: 0 } }), 'error')[0].code).toBe('not-joined');
+    expect(of(send('c1', { t: 'hello', v: 999, name: 'A' }), 'error')[0].code).toBe('version');
+    expect(of(send('c1', { t: 'bogus' }), 'error')[0].code).toBe('bad-message');
+    hello('c1');
+    expect(of(hello('c2'), 'error')[0].code).toBe('room-full');
+    expect(of(hello('c1'), 'error')[0].code).toBe('bad-message');
+  });
+
+  it('answers ping', () => {
+    const { send, of } = setup();
+    expect(of(send('x', { t: 'ping', n: 7 }), 'pong')[0].n).toBe(7);
+  });
+
+  it('a bad action fails the command, not the room', () => {
+    const { send, hello, of } = setup();
+    hello();
+    const r = of(send('c1', { t: 'cmd', seq: 5, action: { kind: 'plant', x: 999, y: 999, crop: 'nope' } }), 'result')[0];
+    expect(r.ok).toBe(false);
+    expect(r.seq).toBe(5);
+    expect(of(send('c1', { t: 'ping', n: 1 }), 'pong')).toHaveLength(1);
+  });
+
+  it('plays a farm loop over the protocol and ends in the same state as the offline engine', () => {
+    const { room, clock, send, hello, of } = setup();
+    hello();
+    // Offline reference: same actions at the same times through act/advance.
+    let ref = fresh();
+    const steps: [number, Action][] = [
+      [1_000, { kind: 'till', x: 0, y: 0 }],
+      [2_000, { kind: 'buy', crop: 'turnip', qty: 1 }],
+      [3_000, { kind: 'plant', x: 0, y: 0, crop: 'turnip' }],
+      [4_000, { kind: 'water', x: 0, y: 0 }],
+    ];
+    let last = 0;
+    let seq = 0;
+    for (const [at, action] of steps) {
+      clock.t = at;
+      room.tick();
+      const out = send('c1', { t: 'cmd', seq: ++seq, action });
+      ref = advance(ref, at - last, CONTENT).state;
+      last = at;
+      const r = act(ref, action, CONTENT);
+      expect(of(out, 'result')[0].ok, action.kind).toBe(r.ok);
+      if (r.ok) ref = r.state;
+    }
+    // An hour passes with only ticks, then harvest.
+    for (let t = 5_000; t <= 3_600_000; t += 60_000) {
+      clock.t = t;
+      room.tick();
+      ref = advance(ref, t - last, CONTENT).state;
+      last = t;
+    }
+    expect(room.stateOf('c1')).toEqual(ref);
+    expect(room.tickCount).toBeGreaterThan(50);
+  });
+
+  it('tick sends a snapshot only when state changed', () => {
+    const { room, clock, hello, of } = setup();
+    hello();
+    clock.t = 5_000;
+    expect(of(room.tick(), 'snapshot').length).toBeLessThanOrEqual(1);
+    const again = room.tick(); // no time passed
+    expect(of(again, 'snapshot')).toHaveLength(0);
+  });
+
+  it('leave frees the seat', () => {
+    const { room, hello, of } = setup();
+    hello('c1');
+    room.leave('c1');
+    expect(of(hello('c2'), 'welcome')).toHaveLength(1);
+  });
+});
+
+
+describe('Room with several players', () => {
+  const tree = NODES.find((n) => CONTENT.nodeTypes[n.type]?.item === 'res:log')!;
+  const at = { spawn: { x: tree.x, y: tree.y }, nodes: NODES };
+  const cmd = (seq: number, action: Action) => ({ t: 'cmd', seq, action });
+
+  it('players have their own gold and plots but share one world clock', () => {
+    const { room, clock, send, hello } = setup(2, at);
+    hello('a');
+    hello('b');
+    clock.t = 10_000;
+    send('a', cmd(1, { kind: 'till', x: 0, y: 0 }));
+    room.tick();
+    expect(room.stateOf('a')!.plots[0].tiles[0].soil).toBe('tilled');
+    expect(room.stateOf('b')!.plots[0].tiles[0].soil).toBe('wild');
+    expect(room.stateOf('a')!.gameMs).toBe(room.stateOf('b')!.gameMs);
+  });
+
+  it('two players cannot both take the last of a shared node: the second finds it gone', () => {
+    const { room, send, hello, of } = setup(2, at);
+    hello('a');
+    hello('b');
+    const stockOf = () => room.stateOf('a')!.nodes[tree.id]?.stock ?? CONTENT.nodeTypes[tree.type].stock;
+    const total = stockOf();
+    expect(total).toBeGreaterThan(1);
+    // Player a takes all but one unit.
+    let seq = 0;
+    while (stockOf() > 1) expect(of(send('a', cmd(++seq, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(true);
+    // b takes the last unit, so a's next attempt must fail.
+    expect(of(send('b', cmd(1, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(true);
+    expect(of(send('a', cmd(++seq, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(false);
+    // The totals match what left the node (a bonus can add one extra item per gather).
+    const logs = (id: string) => room.stateOf(id)!.items['res:log'] ?? 0;
+    expect(logs('a') + logs('b')).toBeGreaterThanOrEqual(total);
+    expect(room.stateOf('b')!.nodes[tree.id]?.stock).toBe(0);
+  });
+
+  it('gathering from far away is refused', () => {
+    const { send, hello, of } = setup(1, { ...at, spawn: { x: tree.x + 20, y: tree.y } });
+    hello('a');
+    const r = of(send('a', cmd(1, { kind: 'gather', node: tree.id })), 'result')[0];
+    expect(r.ok).toBe(false);
+  });
+
+  it('moves are limited by speed and terrain', () => {
+    const { clock, send, hello, of, room } = setup(1, { spawn: { x: 10, y: 10 }, walkable: (x, y) => !(x === 12 && y === 10) });
+    hello('a');
+    clock.t = 1000;
+    expect(send('a', { t: 'move', seq: 1, x: 12.4, y: 10 })).toHaveLength(1); // 12.4 rounds to the blocked tile 12
+    clock.t = 1000;
+    expect(of(send('a', { t: 'move', seq: 2, x: 40, y: 10 }), 'correct')[0]).toMatchObject({ seq: 2, x: 10, y: 10 }); // teleport
+    clock.t = 2000;
+    expect(send('a', { t: 'move', seq: 3, x: 14, y: 10 })).toHaveLength(0); // 4 tiles in 2 s, allowed
+    expect(room.positionOf('a')).toEqual({ x: 14, y: 10 });
+  });
+
+  it('players see each other nearby, not far away, and only when it changes', () => {
+    const { room, clock, send, hello, of } = setup(3, { spawn: { x: 10, y: 10 } });
+    hello('a');
+    hello('b');
+    hello('c');
+    clock.t = 60_000;
+    send('c', { t: 'move', seq: 1, x: 10, y: 10 }); // no-op, just refreshes its clock
+    let out = room.tick();
+    const seen = (to: string) => of(out.filter((o) => o.to === to), 'presence')[0]?.others.map((o) => o.id).sort();
+    expect(seen('a')).toEqual(['b', 'c']);
+    out = room.tick();
+    expect(of(out, 'presence')).toHaveLength(0);
+    // c walks far away (in steps the speed limit allows) and drops out of a's view.
+    for (let i = 1; i <= 8; i++) {
+      clock.t += 10_000;
+      send('c', { t: 'move', seq: 1 + i, x: 10 + i * 8, y: 10 });
+    }
+    out = room.tick();
+    expect(seen('a')).toEqual(['b']);
+  });
+
+  it('the world keeps its clock running with an empty room', () => {
+    const { room, clock, hello, send } = setup(2);
+    const before = room.worldState.gameMs;
+    clock.t = 30_000;
+    room.tick();
+    expect(room.worldState.gameMs).toBeGreaterThan(before);
+    hello('a');
+    void send;
+  });
+});

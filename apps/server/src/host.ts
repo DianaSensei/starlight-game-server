@@ -1,0 +1,36 @@
+/**
+ * `npm run host`: a one-room game server for LAN play (online M5 adds the web
+ * client, room codes and QR). For now it is the protocol endpoint only.
+ *
+ *   PORT=8788 HOST=0.0.0.0 npm run host
+ *
+ * Listens on loopback unless HOST says otherwise, so it is never opened to the
+ * network by accident.
+ */
+import { createServer } from 'node:http';
+import { CONTENT } from '@starlight/content/content';
+import { Room } from '@starlight/server-core';
+import { newVillage } from '@starlight/sim/village';
+import { buildVillage, walkable } from '@starlight/sim/world/world';
+import { attachGameSocket } from './gameSocket';
+
+const port = Number(process.env.PORT ?? 8788);
+const host = process.env.HOST ?? '127.0.0.1';
+const world = buildVillage();
+
+const room = new Room({
+  content: CONTENT,
+  now: () => Date.now(),
+  newState: () => newVillage(CONTENT, [{ id: 'home', x0: 0, y0: 0, w: 4, h: 4, starter: true }], Date.now() % 1_000_000, Date.now(), world.nodes),
+  maxPlayers: Number(process.env.MAX_PLAYERS ?? 4),
+  nodes: world.nodes,
+  walkable: (x, y) => walkable(world, x, y),
+  spawn: world.spawn,
+});
+
+const http = createServer((_req, res) => {
+  res.writeHead(200, { 'content-type': 'text/plain' });
+  res.end('Starlight World host. Connect a game client to /ws\n');
+});
+attachGameSocket(http, { room });
+http.listen(port, host, () => console.log(`Starlight host on ws://${host}:${port}/ws (protocol 2, ${room.maxPlayers} player max)`));
