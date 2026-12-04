@@ -21,6 +21,8 @@ export interface GameSocketOptions {
   maxConnections?: number;
   /** How often positions of other players are sent, in ms (default 100). */
   presenceMs?: number;
+  /** How often to check that connections still answer (ms). A connection that missed one check is dropped at the next. */
+  heartbeatMs?: number;
 }
 
 export interface GameSocket {
@@ -73,7 +75,23 @@ export function attachGameSocket(http: Server, opts: GameSocketOptions): GameSoc
       room.leave(id);
     });
     ws.on('error', () => ws.terminate());
+    // A device that sleeps or drops off wifi never closes its socket; without this it would hold its slot until TCP gives up.
+    alive.set(ws, true);
+    ws.on('pong', () => alive.set(ws, true));
   }
+
+  const alive = new WeakMap<WebSocket, boolean>();
+  const heartbeat = setInterval(() => {
+    for (const ws of sockets.values()) {
+      if (alive.get(ws) === false) {
+        ws.terminate(); // fires 'close', which frees the player's slot
+        continue;
+      }
+      alive.set(ws, false);
+      try { ws.ping(); } catch { ws.terminate(); }
+    }
+  }, opts.heartbeatMs ?? 15_000);
+  heartbeat.unref();
 
   const timer = setInterval(() => deliver(room.tick()), room.tickMs);
   timer.unref();
@@ -88,6 +106,7 @@ export function attachGameSocket(http: Server, opts: GameSocketOptions): GameSoc
     async close() {
       clearInterval(timer);
       clearInterval(presenceTimer);
+      clearInterval(heartbeat);
       http.off('upgrade', onUpgrade);
       for (const ws of sockets.values()) ws.terminate();
       await new Promise<void>((r) => wss.close(() => r()));
