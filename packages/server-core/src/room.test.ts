@@ -246,4 +246,26 @@ describe('Room with several players', () => {
       expect(store.players.get('secretkey1234')).toBeTruthy();
     });
   });
+
+  describe('combat claims', () => {
+    it('refuses a kill claimed from far away and kills claimed faster than the pace limit', () => {
+      const { hello, send, room, clock, of } = setup();
+      hello();
+      const z = CONTENT.combat.zones[0];
+      const [x0, y0] = z.area;
+      // At the spawn (far from any zone): refused.
+      expect(of(send('c1', { t: 'cmd', seq: 1, action: { kind: 'defeat', monster: z.monster } }), 'result')[0].ok).toBe(false);
+      // Move next to the zone step by step (speed limit applies), then claim twice quickly.
+      const p = (room as unknown as { players: Map<string, { x: number; y: number }> }).players.get('c1')!;
+      p.x = x0;
+      p.y = y0;
+      clock.t += 5000;
+      expect(of(send('c1', { t: 'cmd', seq: 2, action: { kind: 'defeat', monster: z.monster } }), 'result')[0].ok).toBe(true);
+      clock.t += 100;
+      const fast = of(send('c1', { t: 'cmd', seq: 3, action: { kind: 'defeat', monster: z.monster } }), 'result')[0];
+      expect(fast).toMatchObject({ ok: false, reason: 'Quá nhanh.' });
+      clock.t += 1000;
+      expect(of(send('c1', { t: 'cmd', seq: 4, action: { kind: 'defeat', monster: z.monster } }), 'result')[0].ok).toBe(true);
+    });
+  });
 });

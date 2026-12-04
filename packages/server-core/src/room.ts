@@ -25,6 +25,8 @@ export const MAX_MOVE_SPEED = 5.4;
 const MOVE_SLACK = 1.5;
 /** How close to a node a player must be to gather from it, in tiles. */
 export const GATHER_RANGE = 2.5;
+/** Fewest ms between two claims of the same combat result from one player (a kill, a hit taken, a chest). */
+export const COMBAT_MIN_GAP_MS: Record<string, number> = { defeat: 800, hurt: 250, openChest: 1500 };
 /** Other players farther away than this are not sent, in tiles. */
 export const VIEW_RADIUS = 30;
 
@@ -66,6 +68,8 @@ interface Player {
   key?: string;
   /** JSON of what was last saved, to skip identical saves. */
   lastSaved: string;
+  /** When each combat result was last accepted (ms), for COMBAT_MIN_GAP_MS. */
+  lastCombat: Record<string, number>;
 }
 
 export class Room {
@@ -207,7 +211,7 @@ export class Room {
       y = stored.y;
       resumed = true;
     }
-    const player: Player = { id, name, state, x, y, lastMoveMs: now, lastSent: '', lastPresence: '', key, lastSaved: '' };
+    const player: Player = { id, name, state, x, y, lastMoveMs: now, lastSent: '', lastPresence: '', key, lastSaved: '', lastCombat: {} };
     this.players.set(id, player);
     return [...out, { to: id, msg: { t: 'welcome', v: PROTOCOL_VERSION, playerId: id, tickMs: this.tickMs, x, y, resumed } }, this.snapshot(player)];
   }
@@ -233,6 +237,12 @@ export class Room {
       const spot = this.nodeSpots.get(action.node);
       if (!spot) return fail('Không có gì để khai thác ở đây.');
       if (Math.hypot(spot.x - p.x, spot.y - p.y) > GATHER_RANGE) return fail('Đứng gần hơn để khai thác.');
+    }
+    const gap = COMBAT_MIN_GAP_MS[action.kind];
+    if (gap) {
+      const t = this.opts.now();
+      if (t - (p.lastCombat[action.kind] ?? -Infinity) < gap) return fail('Quá nhanh.');
+      p.lastCombat[action.kind] = t;
     }
     if (!isInReach(anchorFor(action, this.opts.content), p.x, p.y)) return fail('Đứng gần hơn để nói chuyện hoặc giao dịch.');
     let r: ReturnType<typeof act>;
