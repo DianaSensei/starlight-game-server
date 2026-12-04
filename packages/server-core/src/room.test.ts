@@ -145,6 +145,16 @@ describe('Room with several players', () => {
     expect(r.ok).toBe(false);
   });
 
+  it('talking to a resident needs standing near them', () => {
+    const far = setup(1, { spawn: { x: 60, y: 120 } });
+    far.hello('a');
+    const refused = far.of(far.send('a', cmd(1, { kind: 'talk', npc: 'smith' })), 'result')[0];
+    expect(refused.ok).toBe(false);
+    const near = setup(1, { spawn: { x: 7, y: 8 } });
+    near.hello('a');
+    expect(near.of(near.send('a', cmd(1, { kind: 'talk', npc: 'smith' })), 'result')[0].ok).toBe(true);
+  });
+
   it('moves are limited by speed and terrain', () => {
     const { clock, send, hello, of, room } = setup(1, { spawn: { x: 10, y: 10 }, walkable: (x, y) => !(x === 12 && y === 10) });
     hello('a');
