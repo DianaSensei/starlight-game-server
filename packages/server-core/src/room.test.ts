@@ -145,6 +145,19 @@ describe('Room with several players', () => {
     expect(r.ok).toBe(false);
   });
 
+  it('presenceTick sends positions between world ticks, only when something changed', () => {
+    const { clock, send, hello, of, room } = setup(2, { spawn: { x: 10, y: 10 } });
+    hello('a');
+    hello('b');
+    room.presenceTick(); // first view of each other
+    expect(room.presenceTick()).toEqual([]);
+    clock.t = 200;
+    send('b', { t: 'move', seq: 1, x: 11, y: 10 });
+    const out = room.presenceTick();
+    expect(out.map((o) => o.to)).toEqual(['a']);
+    expect(of(out, 'presence')[0].others[0]).toMatchObject({ id: expect.any(String), x: 11, y: 10 });
+  });
+
   it('talking to a resident needs standing near them', () => {
     const far = setup(1, { spawn: { x: 60, y: 120 } });
     far.hello('a');
