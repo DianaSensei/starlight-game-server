@@ -244,13 +244,14 @@ export class Room {
       if (!spot) return fail('Không có gì để khai thác ở đây.');
       if (Math.hypot(spot.x - p.x, spot.y - p.y) > GATHER_RANGE) return fail('Đứng gần hơn để khai thác.');
     }
+    // Too far comes first: a refused far attempt must not use up the cooldown of the real one.
+    if (!isInReach(anchorFor(action, this.opts.content), p.x, p.y)) return fail(action.kind === 'defeat' || action.kind === 'hurt' ? 'Quái này không ở gần bạn.' : action.kind === 'openChest' ? 'Rương này không ở gần bạn.' : 'Đứng gần hơn để nói chuyện hoặc giao dịch.');
     const gap = COMBAT_MIN_GAP_MS[action.kind];
     if (gap) {
       const t = this.opts.now();
       if (t - (p.lastCombat[action.kind] ?? -Infinity) < gap) return fail('Quá nhanh.');
       p.lastCombat[action.kind] = t;
     }
-    if (!isInReach(anchorFor(action, this.opts.content), p.x, p.y)) return fail(action.kind === 'defeat' || action.kind === 'hurt' ? 'Quái này không ở gần bạn.' : action.kind === 'openChest' ? 'Rương này không ở gần bạn.' : 'Đứng gần hơn để nói chuyện hoặc giao dịch.');
     let r: ReturnType<typeof act>;
     try {
       r = act(mergeState(this.world, p.state), action, this.opts.content);
