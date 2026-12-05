@@ -28,6 +28,10 @@ const MOVE_SLACK = 1.5;
 export const GATHER_RANGE = 2.5;
 /** Fewest ms between two claims of the same combat result from one player (a kill, a hit taken, a chest). */
 export const COMBAT_MIN_GAP_MS: Record<string, number> = { defeat: 800, hurt: 250, openChest: 1500 };
+/** Chat pace per player: at least this many ms between lines, and at most CHAT_BURST lines in CHAT_WINDOW_MS. */
+export const CHAT_MIN_GAP_MS = 500;
+export const CHAT_BURST = 8;
+export const CHAT_WINDOW_MS = 10_000;
 /** Other players farther away than this are not sent, in tiles. */
 export const VIEW_RADIUS = 30;
 
@@ -75,6 +79,8 @@ interface Player {
   stock: Stock;
   /** The player's own settings (HUD places, zoom), kept with the character. */
   prefs: Prefs;
+  /** When this player's recent chat lines were accepted (ms), for the chat pace limit. */
+  chatTimes?: number[];
 }
 
 export class Room {
@@ -181,8 +187,22 @@ export class Room {
       p.prefs = msg.prefs;
       return [];
     }
+    if (msg.t === 'chat') return this.chat(p, msg.text);
     if (msg.t === 'move') return this.move(p, msg.seq, msg.x, msg.y);
     return this.command(p, msg.seq, msg.action);
+  }
+
+  /** A line of chat goes to everyone in the room, the sender included. Too fast and only the sender hears about it (id "" is the game itself). */
+  private chat(p: Player, text: string): Outbound[] {
+    const now = this.opts.now();
+    const recent = (p.chatTimes ?? []).filter((t) => now - t < CHAT_WINDOW_MS);
+    const last = recent[recent.length - 1];
+    if ((last !== undefined && now - last < CHAT_MIN_GAP_MS) || recent.length >= CHAT_BURST) {
+      p.chatTimes = recent;
+      return [{ to: p.id, msg: { t: 'chat', id: '', name: '', text: 'Bạn nhắn quá nhanh, chờ một chút nhé.' } }];
+    }
+    p.chatTimes = [...recent, now];
+    return [...this.players.keys()].map((to) => ({ to, msg: { t: 'chat', id: p.id, name: p.name, text } }) satisfies Outbound);
   }
 
   private join(id: string, v: number, name: string, resume?: string): Outbound[] {
