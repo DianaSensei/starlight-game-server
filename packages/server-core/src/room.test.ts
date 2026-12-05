@@ -268,7 +268,8 @@ describe('Room with several players', () => {
       const p = (room as unknown as { players: Map<string, { x: number; y: number }> }).players.get('c1')!;
       p.x = x0;
       p.y = y0;
-      clock.t += 5000;
+      // Only 100 ms after the far attempt: it did not use up the pace limit.
+      clock.t += 100;
       expect(of(send('c1', { t: 'cmd', seq: 2, action: { kind: 'defeat', monster: z.monster } }), 'result')[0].ok).toBe(true);
       clock.t += 100;
       const fast = of(send('c1', { t: 'cmd', seq: 3, action: { kind: 'defeat', monster: z.monster } }), 'result')[0];
