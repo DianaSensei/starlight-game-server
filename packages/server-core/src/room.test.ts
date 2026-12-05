@@ -3,7 +3,7 @@ import { CONTENT } from '@starlight/content/content';
 import { PROTOCOL_VERSION, type ServerMessage } from '@starlight/net-protocol';
 import { act, advance, newVillage, type Action } from '@starlight/sim/village';
 import { buildVillage } from '@starlight/sim/world/world';
-import { MemoryStore, Room, type Outbound } from './index';
+import { CHAT_BURST, CHAT_MIN_GAP_MS, MemoryStore, Room, type Outbound } from './index';
 
 const NODES = buildVillage().nodes;
 const PARCELS = [{ id: 'home', x0: 0, y0: 0, w: 4, h: 4, starter: true }];
@@ -299,5 +299,51 @@ describe('Room with several players', () => {
       clock.t += z.every * 1000 * 2;
       expect(of(send('c1', { t: 'cmd', seq: seq++, action: { kind: 'defeat', monster: z.monster } }), 'result')[0].ok).toBe(true);
     });
+  });
+});
+
+describe('chat', () => {
+  const join = (h: ReturnType<typeof setup>, id: string, name: string) => h.send(id, { t: 'hello', v: PROTOCOL_VERSION, name });
+
+  it('goes to everyone in the room with the sender named, and is cleaned', () => {
+    const h = setup(3);
+    join(h, 'a', 'Mai');
+    join(h, 'b', 'Lan');
+    const out = h.send('a', { t: 'chat', text: '  xin   chào ' });
+    const lines = h.of(out, 'chat');
+    expect(out.map((o) => o.to).sort()).toEqual(['a', 'b']);
+    expect(lines.every((m) => m.id === 'a' && m.name === 'Mai' && m.text === 'xin chào')).toBe(true);
+  });
+
+  it('is refused before hello and for empty text', () => {
+    const h = setup(2);
+    expect(h.of(h.send('x', { t: 'chat', text: 'hi' }), 'error')[0].code).toBe('not-joined');
+    join(h, 'a', 'Mai');
+    expect(h.of(h.send('a', { t: 'chat', text: '   ' }), 'error')[0].code).toBe('bad-message');
+  });
+
+  it('limits the pace: a too-fast line only tells the sender, after the gap it works again', () => {
+    const h = setup(2);
+    join(h, 'a', 'Mai');
+    join(h, 'b', 'Lan');
+    expect(h.send('a', { t: 'chat', text: 'một' })).toHaveLength(2);
+    const fast = h.send('a', { t: 'chat', text: 'hai' });
+    expect(fast).toHaveLength(1);
+    expect(fast[0].to).toBe('a');
+    expect(h.of(fast, 'chat')[0].id).toBe('');
+    h.clock.t += CHAT_MIN_GAP_MS;
+    expect(h.send('a', { t: 'chat', text: 'ba' })).toHaveLength(2);
+  });
+
+  it('allows at most CHAT_BURST lines in a window', () => {
+    const h = setup(2);
+    join(h, 'a', 'Mai');
+    let said = 0;
+    for (let i = 0; i < CHAT_BURST + 3; i++) {
+      h.clock.t += CHAT_MIN_GAP_MS;
+      const out = h.send('a', { t: 'chat', text: `dòng ${i}` });
+      if (h.of(out, 'chat')[0].id === 'a') said++;
+    }
+    expect(said).toBe(CHAT_BURST);
   });
 });
