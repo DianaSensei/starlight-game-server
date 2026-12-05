@@ -277,5 +277,27 @@ describe('Room with several players', () => {
       clock.t += 1000;
       expect(of(send('c1', { t: 'cmd', seq: 4, action: { kind: 'defeat', monster: z.monster } }), 'result')[0].ok).toBe(true);
     });
+
+    it('refuses kills beyond what the zone could have spawned until it refills', () => {
+      const { hello, send, room, clock, of } = setup();
+      hello();
+      const z = CONTENT.combat.zones.find((q) => !CONTENT.combat.monsters[q.monster].boss)!;
+      const cap = CONTENT.combat.zones.filter((q) => q.monster === z.monster).reduce((a, q) => a + q.max, 0);
+      const p = (room as unknown as { players: Map<string, { x: number; y: number }> }).players.get('c1')!;
+      p.x = z.area[0];
+      p.y = z.area[1];
+      let seq = 10;
+      const kill = () => {
+        clock.t += 900;
+        return of(send('c1', { t: 'cmd', seq: seq++, action: { kind: 'defeat', monster: z.monster } }), 'result')[0].ok;
+      };
+      let won = 0;
+      while (kill() && won < cap * 3) won++;
+      // The zone starts full, then kills are held to the refill pace, so the run ends.
+      expect(won).toBeGreaterThanOrEqual(cap);
+      expect(won).toBeLessThan(cap * 3);
+      clock.t += z.every * 1000 * 2;
+      expect(of(send('c1', { t: 'cmd', seq: seq++, action: { kind: 'defeat', monster: z.monster } }), 'result')[0].ok).toBe(true);
+    });
   });
 });
