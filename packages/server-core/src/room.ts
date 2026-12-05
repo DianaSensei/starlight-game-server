@@ -18,6 +18,7 @@ import { COMMAND_KINDS, PROTOCOL_VERSION, parseClientMessage, type ClientMessage
 import { mergeState, splitState, type PlayerState, type WorldState } from '@starlight/sim/stateSplit';
 import { act, advance, type NodeSpot, type VillageState } from '@starlight/sim/village';
 import type { RoomStore } from './store';
+import { available, takeOne, type Stock } from './spawnStock';
 
 /** Fastest a player may travel, tiles per second (the client's MAX_SPEED is 5.4). */
 export const MAX_MOVE_SPEED = 5.4;
@@ -70,6 +71,8 @@ interface Player {
   lastSaved: string;
   /** When each combat result was last accepted (ms), for COMBAT_MIN_GAP_MS. */
   lastCombat: Record<string, number>;
+  /** Monsters the world could have spawned for this player, see spawnStock. */
+  stock: Stock;
   /** The player's own settings (HUD places, zoom), kept with the character. */
   prefs: Prefs;
 }
@@ -217,7 +220,7 @@ export class Room {
       y = stored.y;
       resumed = true;
     }
-    const player: Player = { id, name, state, x, y, lastMoveMs: now, lastSent: '', lastPresence: '', key, lastSaved: '', lastCombat: {}, prefs: stored?.prefs ?? {} };
+    const player: Player = { id, name, state, x, y, lastMoveMs: now, lastSent: '', lastPresence: '', key, lastSaved: '', lastCombat: {}, stock: { have: {}, at: now }, prefs: stored?.prefs ?? {} };
     this.players.set(id, player);
     return [...out, { to: id, msg: { t: 'welcome', v: PROTOCOL_VERSION, playerId: id, tickMs: this.tickMs, x, y, resumed, ...(Object.keys(player.prefs).length ? { prefs: player.prefs } : {}) } }, this.snapshot(player)];
   }
@@ -246,6 +249,7 @@ export class Room {
     }
     // Too far comes first: a refused far attempt must not use up the cooldown of the real one.
     if (!isInReach(anchorFor(action, this.opts.content), p.x, p.y)) return fail(action.kind === 'defeat' || action.kind === 'hurt' ? 'Quái này không ở gần bạn.' : action.kind === 'openChest' ? 'Rương này không ở gần bạn.' : 'Đứng gần hơn để nói chuyện hoặc giao dịch.');
+    if (action.kind === 'defeat' && available(p.stock, action.monster, this.opts.content, this.opts.now()) < 1) return fail('Quái ở đây chưa kịp xuất hiện lại.');
     const gap = COMBAT_MIN_GAP_MS[action.kind];
     if (gap) {
       const t = this.opts.now();
@@ -260,6 +264,7 @@ export class Room {
       return fail('invalid action');
     }
     if (!r.ok) return fail(r.reason);
+    if (action.kind === 'defeat') takeOne(p.stock, action.monster, this.opts.content, this.opts.now());
     this.store(p, r.state);
     return [{ to: p.id, msg: { t: 'result', seq, ok: true, events: r.events } }, this.snapshot(p)];
   }
