@@ -51,7 +51,8 @@ describe('Room', () => {
   });
 
   it('plays a farm loop over the protocol and ends in the same state as the offline engine', () => {
-    const { room, clock, send, hello, of } = setup();
+    // Spawn next to Mira's stall: buying needs the shopkeeper within reach (she stands at 22,15).
+    const { room, clock, send, hello, of } = setup(1, { spawn: { x: 21, y: 14 } });
     hello();
     // Offline reference: same actions at the same times through act/advance.
     let ref = fresh();
