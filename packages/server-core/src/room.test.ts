@@ -51,7 +51,8 @@ describe('Room', () => {
   });
 
   it('plays a farm loop over the protocol and ends in the same state as the offline engine', () => {
-    const { room, clock, send, hello, of } = setup();
+    // Spawn next to Mira's stall: buying needs the shopkeeper within reach (she stands at 22,15).
+    const { room, clock, send, hello, of } = setup(1, { spawn: { x: 21, y: 14 } });
     hello();
     // Offline reference: same actions at the same times through act/advance.
     let ref = fresh();
@@ -462,5 +463,26 @@ describe('chat', () => {
       if (h.of(out, 'chat')[0].id === 'a') said++;
     }
     expect(said).toBe(CHAT_BURST);
+  });
+
+  it('every village resident can be talked to from each of their places (reach follows where they stand)', () => {
+    const failures: string[] = [];
+    for (const r of CONTENT.residents.filter((x) => x.places.home[0] < 26)) {
+      for (const [place, [px, py]] of Object.entries(r.places)) {
+        const { send, hello, of } = setup(1, { spawn: { x: px, y: py + 1 } });
+        hello();
+        const res = of(send('c1', { t: 'cmd', seq: 1, action: { kind: 'talk', npc: r.id } }), 'result')[0];
+        if (!res.ok) failures.push(`${r.id}.${place} (${px},${py}): ${res.reason}`);
+      }
+    }
+    expect(failures).toEqual([]);
+  });
+
+  it('and is refused from far away', () => {
+    const { send, hello, of } = setup(1, { spawn: { x: 12, y: 14 } });
+    hello();
+    const sera = CONTENT.residents.find((x) => x.id === 'hunter')!;
+    expect(sera.places.home[1]).toBeGreaterThan(26);
+    expect(of(send('c1', { t: 'cmd', seq: 1, action: { kind: 'talk', npc: 'hunter' } }), 'result')[0].ok).toBe(false);
   });
 });
