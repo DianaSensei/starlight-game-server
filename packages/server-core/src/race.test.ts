@@ -1,0 +1,51 @@
+import { describe, expect, it } from 'vitest';
+import { CONTENT } from '@starlight/content/content';
+import { PROTOCOL_VERSION, type ServerMessage } from '@starlight/net-protocol';
+import { newVillage } from '@starlight/sim/village';
+import { buildVillage } from '@starlight/sim/world/world';
+import { Room, WORK_MIN_GAP_MS, type Outbound } from './index';
+
+const NODES = buildVillage().nodes;
+const PARCELS = [{ id: 'home', x0: 0, y0: 0, w: 4, h: 4, starter: true }];
+const tree = NODES.find((n) => CONTENT.nodeTypes[n.type]?.item === 'res:log')!;
+
+describe('several players racing for the same node', () => {
+  it('every unit is taken exactly once, the node ends gone for everyone, nobody goes negative', () => {
+    const N = 6;
+    const clock = { t: 0 };
+    const room = new Room({ content: CONTENT, newState: () => newVillage(CONTENT, PARCELS, 11, 0, NODES), now: () => clock.t, maxPlayers: N, nodes: NODES, spawn: { x: tree.x, y: tree.y } });
+    const ids = Array.from({ length: N }, (_, i) => `p${i}`);
+    for (const id of ids) room.receive(id, JSON.stringify({ t: 'hello', v: PROTOCOL_VERSION, name: `Bot${id}` }));
+    const stock = CONTENT.nodeTypes[tree.type].stock;
+    let seq = 0;
+    let wins = 0;
+    let losses = 0;
+    let goneEvents = 0;
+    // Everyone swings every round, in a rotating order, as fast as the pace limit allows.
+    for (let round = 0; round < stock + 5; round++) {
+      clock.t += WORK_MIN_GAP_MS.gather;
+      for (let k = 0; k < N; k++) {
+        const id = ids[(round + k) % N];
+        const out: Outbound[] = room.receive(id, JSON.stringify({ t: 'cmd', seq: ++seq, action: { kind: 'gather', node: tree.id } }));
+        const res = out.map((o) => o.msg).find((m): m is Extract<ServerMessage, { t: 'result' }> => m.t === 'result')!;
+        if (res.ok) {
+          wins++;
+          goneEvents += res.events.filter((e) => e.type === 'nodeGone').length;
+        } else losses++;
+      }
+    }
+    expect(wins).toBe(stock);
+    expect(losses).toBe((stock + 5) * N - stock);
+    expect(goneEvents).toBe(1);
+    const logs = ids.map((id) => room.stateOf(id)!.items['res:log'] ?? 0);
+    const total = logs.reduce((a, b) => a + b, 0);
+    expect(total).toBeGreaterThanOrEqual(stock);
+    expect(total).toBeLessThanOrEqual(stock * 2); // a lucky swing yields a second log, never more
+    for (const id of ids) {
+      const s = room.stateOf(id)!;
+      expect(s.nodes[tree.id]).toMatchObject({ gone: true });
+      expect(s.nodes[tree.id].stock).toBe(0);
+      expect(s.gold).toBeGreaterThanOrEqual(0);
+    }
+  });
+});
