@@ -138,6 +138,35 @@ describe('Room with several players', () => {
     expect(room.stateOf('b')!.nodes[tree.id]?.stock).toBe(0);
   });
 
+  it('a felled tree comes back at a spot the server picks, for every player, with one nodeBack event', () => {
+    const picked: Array<{ x: number; y: number }> = [];
+    const placeNode = (_s: unknown, _id: string) => {
+      const at = { x: tree.x + 1, y: tree.y + 1 };
+      picked.push(at);
+      return at;
+    };
+    const { room, clock, send, hello, of } = setup(2, { ...at, placeNode });
+    hello('a');
+    hello('b');
+    let seq = 0;
+    while (!room.stateOf('a')!.nodes[tree.id]?.gone) expect(of(send('a', cmd(++seq, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(true);
+    // Not yet due: nothing is placed.
+    clock.t += 1000;
+    room.tick();
+    expect(picked).toHaveLength(0);
+    // Past its respawn time the server places it once and tells everyone.
+    clock.t += (CONTENT.nodeTypes[tree.type].respawnMinutes! + 2) * 60_000;
+    const out = room.tick();
+    expect(picked).toHaveLength(1);
+    for (const id of ['a', 'b']) {
+      const n = room.stateOf(id)!.nodes[tree.id];
+      expect(n).toMatchObject({ x: tree.x + 1, y: tree.y + 1, gone: false, place: false });
+      expect(out.filter((o) => o.to === id && o.msg.t === 'events').flatMap((o) => (o.msg as { events: Array<{ type: string }> }).events).filter((e) => e.type === 'nodeBack')).toHaveLength(1);
+    }
+    room.tick();
+    expect(picked).toHaveLength(1);
+  });
+
   it('gathering from far away is refused', () => {
     const { send, hello, of } = setup(1, { ...at, spawn: { x: tree.x + 20, y: tree.y } });
     hello('a');

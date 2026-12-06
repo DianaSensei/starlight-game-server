@@ -14,6 +14,7 @@ import { PROTOCOL_VERSION, type ServerMessage } from '@starlight/net-protocol';
 import { Room } from '@starlight/server-core';
 import { newVillage } from '@starlight/sim/village';
 import { buildVillage, walkable } from '@starlight/sim/world/world';
+import { pickNodeSpot } from '@starlight/sim/world/nodeSpots';
 import { attachGameSocket } from './gameSocket';
 
 export interface BotReport {
@@ -46,6 +47,7 @@ export async function runBots(bots: number, seconds: number, tickMs = 1000): Pro
     nodes: world.nodes,
     walkable: (x, y) => walkable(world, x, y),
     spawn: world.spawn,
+    placeNode: (state, id) => pickNodeSpot(world, state, id, world.spawn, Math.random),
     newState: () => newVillage(CONTENT, world.parcels, 7, Date.now(), world.nodes),
   });
   const tickTimes: number[] = [];

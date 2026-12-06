@@ -16,7 +16,7 @@ import type { Content } from '@starlight/content/content';
 import { anchorFor, isInReach } from '@starlight/sim/anchors';
 import { COMMAND_KINDS, PROTOCOL_VERSION, parseClientMessage, type ClientMessage, type PlayerView, type Prefs, type ServerMessage } from '@starlight/net-protocol';
 import { mergeState, splitState, type PlayerState, type WorldState } from '@starlight/sim/stateSplit';
-import { act, advance, type NodeSpot, type VillageState } from '@starlight/sim/village';
+import { act, advance, type NodeSpot, type VillageEvent, type VillageState } from '@starlight/sim/village';
 import type { RoomStore } from './store';
 import { available, takeOne, type Stock } from './spawnStock';
 
@@ -49,6 +49,8 @@ export interface RoomOptions {
   nodes?: NodeSpot[];
   /** Terrain check for moves (tile coordinates). Default: everything walkable. */
   walkable?: (tx: number, ty: number) => boolean;
+  /** Where a node that is due back (`place: true`) comes back: the server places it, clients never do. Null when there is no free spot yet. */
+  placeNode?: (state: VillageState, id: string) => { x: number; y: number } | null;
   /** Where a new player appears. */
   spawn?: { x: number; y: number };
   /** Keeps players and the world between connections and restarts. Without it a dropped player is gone. */
@@ -102,7 +104,11 @@ export class Room {
     const kept = opts.store?.loadWorld() ?? null;
     this.world = kept && kept.v === seed.world.v ? kept : seed.world;
     this.template = seed.player;
-    this.nodeSpots = new Map((opts.nodes ?? []).map((n) => [n.id, n]));
+    // A node that came back at a new spot in an earlier run stands there, not at its home.
+    this.nodeSpots = new Map((opts.nodes ?? []).map((n) => {
+      const at = this.world.nodes[n.id];
+      return [n.id, at && at.x !== undefined && at.y !== undefined && !at.gone ? { ...n, x: at.x, y: at.y } : n];
+    }));
     this.lastTickMs = opts.now();
   }
 
@@ -311,6 +317,8 @@ export class Room {
         if (r.events.length) out.push({ to: p.id, msg: { t: 'events', tick: this.tickNo, events: r.events } });
       }
       this.world = splitState(advance(mergeState(w0, this.template), dt, content).state).world;
+      const back = this.placeDueNodes();
+      if (back.length) for (const p of players) out.push({ to: p.id, msg: { t: 'events', tick: this.tickNo, events: back } });
     }
     if (this.opts.store && this.tickNo % (this.opts.autosaveEveryTicks ?? 30) === 0) {
       for (const p of this.players.values()) this.save(p);
@@ -337,6 +345,26 @@ export class Room {
       if (pres) out.push(pres);
     }
     return out;
+  }
+
+  /** Nodes whose respawn time is up come back now, at a spot the server picks (the same for everyone). */
+  private placeDueNodes(): VillageEvent[] {
+    const pick = this.opts.placeNode;
+    const events: VillageEvent[] = [];
+    if (!pick) return events;
+    for (const [id, n] of Object.entries(this.world.nodes)) {
+      if (!n.place) continue;
+      const base = mergeState(this.world, this.template);
+      const at = pick(base, id);
+      if (!at) continue;
+      const r = act(base, { kind: 'placeNode', node: id, x: at.x, y: at.y }, this.opts.content);
+      if (!r.ok) continue;
+      this.world = splitState(r.state).world;
+      const spot = this.nodeSpots.get(id);
+      if (spot) this.nodeSpots.set(id, { ...spot, x: at.x, y: at.y });
+      events.push(...r.events);
+    }
+    return events;
   }
 
   private store(p: Player, s: VillageState): void {
