@@ -69,6 +69,7 @@ export function attachGameSocket(http: Server, opts: GameSocketOptions): GameSoc
       if (++count > maxMessagesPerSecond) return ws.close(1008, 'rate limit');
       if (isBinary) return ws.close(1003, 'text only');
       deliver(room.receive(id, data.toString('utf8')));
+      for (const k of room.takeKicked()) sockets.get(k)?.close(1008, 'too many requests');
     });
     ws.on('close', () => {
       sockets.delete(id);

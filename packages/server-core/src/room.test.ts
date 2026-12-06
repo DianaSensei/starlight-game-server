@@ -3,7 +3,7 @@ import { CONTENT } from '@starlight/content/content';
 import { PROTOCOL_VERSION, type ServerMessage } from '@starlight/net-protocol';
 import { act, advance, newVillage, type Action } from '@starlight/sim/village';
 import { buildVillage } from '@starlight/sim/world/world';
-import { CHAT_BURST, CHAT_MIN_GAP_MS, MemoryStore, Room, type Outbound } from './index';
+import { CHAT_BURST, CHAT_MIN_GAP_MS, MemoryStore, Room, STRIKES_TO_KICK, WORK_MIN_GAP_MS, type Outbound } from './index';
 
 const NODES = buildVillage().nodes;
 const PARCELS = [{ id: 'home', x0: 0, y0: 0, w: 4, h: 4, starter: true }];
@@ -120,7 +120,7 @@ describe('Room with several players', () => {
   });
 
   it('two players cannot both take the last of a shared node: the second finds it gone', () => {
-    const { room, send, hello, of } = setup(2, at);
+    const { room, clock, send, hello, of } = setup(2, at);
     hello('a');
     hello('b');
     const stockOf = () => room.stateOf('a')!.nodes[tree.id]?.stock ?? CONTENT.nodeTypes[tree.type].stock;
@@ -128,7 +128,11 @@ describe('Room with several players', () => {
     expect(total).toBeGreaterThan(1);
     // Player a takes all but one unit.
     let seq = 0;
-    while (stockOf() > 1) expect(of(send('a', cmd(++seq, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(true);
+    while (stockOf() > 1) {
+      clock.t += 300; // gathers closer together than this are refused as too fast
+      expect(of(send('a', cmd(++seq, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(true);
+    }
+    clock.t += 300;
     // b takes the last unit, so a's next attempt must fail.
     expect(of(send('b', cmd(1, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(true);
     expect(of(send('a', cmd(++seq, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(false);
@@ -149,7 +153,10 @@ describe('Room with several players', () => {
     hello('a');
     hello('b');
     let seq = 0;
-    while (!room.stateOf('a')!.nodes[tree.id]?.gone) expect(of(send('a', cmd(++seq, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(true);
+    while (!room.stateOf('a')!.nodes[tree.id]?.gone) {
+      clock.t += 300;
+      expect(of(send('a', cmd(++seq, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(true);
+    }
     // Not yet due: nothing is placed.
     clock.t += 1000;
     room.tick();
@@ -165,6 +172,32 @@ describe('Room with several players', () => {
     }
     room.tick();
     expect(picked).toHaveLength(1);
+  });
+
+  it('gathers closer together than the pace limit are refused, and a player who keeps doing it is kicked', () => {
+    const { room, clock, send, hello, of } = setup(1, at);
+    hello('a');
+    clock.t += 1000;
+    expect(of(send('a', cmd(1, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(true);
+    let seq = 1;
+    let kicked: string[] = [];
+    for (let i = 0; i < STRIKES_TO_KICK + 2 && !kicked.length; i++) {
+      clock.t += 10;
+      const r = of(send('a', cmd(++seq, { kind: 'gather', node: tree.id })), 'result')[0];
+      expect(r.ok).toBe(false);
+      expect((r as { reason?: string }).reason).toBe('Quá nhanh.');
+      kicked = room.takeKicked();
+    }
+    expect(kicked).toEqual(['a']);
+  });
+
+  it('a gather after the pace limit is fine again', () => {
+    const { clock, send, hello, of } = setup(1, at);
+    hello('a');
+    clock.t += 1000;
+    expect(of(send('a', cmd(1, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(true);
+    clock.t += WORK_MIN_GAP_MS.gather;
+    expect(of(send('a', cmd(2, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(true);
   });
 
   it('gathering from far away is refused', () => {

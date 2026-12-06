@@ -28,6 +28,13 @@ const MOVE_SLACK = 1.5;
 export const GATHER_RANGE = 2.5;
 /** Fewest ms between two claims of the same combat result from one player (a kill, a hit taken, a chest). */
 export const COMBAT_MIN_GAP_MS: Record<string, number> = { defeat: 800, hurt: 250, openChest: 1500 };
+/** Fewest ms between two gathers or two casts from one player: faster is a script, not a hand. */
+export const WORK_MIN_GAP_MS: Record<string, number> = { gather: 250, fish: 1000 };
+/** A fish catch only counts as `perfect` when this long has passed since the last cast (a real minigame takes longer). */
+export const PERFECT_FISH_MIN_MS = 2500;
+/** A player refused as too fast this many times within STRIKE_WINDOW_MS is disconnected. */
+export const STRIKES_TO_KICK = 12;
+export const STRIKE_WINDOW_MS = 30_000;
 /** Chat pace per player: at least this many ms between lines, and at most CHAT_BURST lines in CHAT_WINDOW_MS. */
 export const CHAT_MIN_GAP_MS = 500;
 export const CHAT_BURST = 8;
@@ -83,6 +90,8 @@ interface Player {
   prefs: Prefs;
   /** When this player's recent chat lines were accepted (ms), for the chat pace limit. */
   chatTimes?: number[];
+  /** When this player was last refused as too fast (ms), toward STRIKES_TO_KICK. */
+  strikes?: number[];
 }
 
 export class Room {
@@ -265,6 +274,21 @@ export class Room {
     return [];
   }
 
+  private kicked: string[] = [];
+  /** Ids of players to disconnect for repeated too-fast claims; the socket layer closes them. */
+  takeKicked(): string[] {
+    return this.kicked.splice(0);
+  }
+  private tooFast(p: Player, t: number, refusal: Outbound[]): Outbound[] {
+    const recent = [...(p.strikes ?? []).filter((x) => t - x < STRIKE_WINDOW_MS), t];
+    p.strikes = recent;
+    if (recent.length >= STRIKES_TO_KICK) {
+      this.kicked.push(p.id);
+      return [...refusal, this.err(p.id, 'forbidden', 'Quá nhiều yêu cầu, bạn bị ngắt kết nối.')];
+    }
+    return refusal;
+  }
+
   private command(p: Player, seq: number, action: Parameters<typeof act>[1]): Outbound[] {
     if (!(COMMAND_KINDS as readonly string[]).includes(action.kind)) return [this.err(p.id, 'forbidden', 'command not allowed')];
     const fail = (reason: string): Outbound[] => [{ to: p.id, msg: { t: 'result', seq, ok: false, reason } }];
@@ -276,11 +300,14 @@ export class Room {
     // Too far comes first: a refused far attempt must not use up the cooldown of the real one.
     if (!isInReach(anchorFor(action, this.opts.content), p.x, p.y)) return fail(action.kind === 'defeat' || action.kind === 'hurt' ? 'Quái này không ở gần bạn.' : action.kind === 'openChest' ? 'Rương này không ở gần bạn.' : 'Đứng gần hơn để nói chuyện hoặc giao dịch.');
     if (action.kind === 'defeat' && available(p.stock, action.monster, this.opts.content, this.opts.now()) < 1) return fail('Quái ở đây chưa kịp xuất hiện lại.');
-    const gap = COMBAT_MIN_GAP_MS[action.kind];
+    const gap = COMBAT_MIN_GAP_MS[action.kind] ?? WORK_MIN_GAP_MS[action.kind];
     if (gap) {
       const t = this.opts.now();
-      if (t - (p.lastCombat[action.kind] ?? -Infinity) < gap) return fail('Quá nhanh.');
+      const last = p.lastCombat[action.kind] ?? -Infinity;
+      if (t - last < gap) return this.tooFast(p, t, fail('Quá nhanh.'));
       p.lastCombat[action.kind] = t;
+      // The client says how well the cast went; the server only believes a catch that took a plausible time.
+      if (action.kind === 'fish' && action.perfect && t - last < PERFECT_FISH_MIN_MS) action = { ...action, perfect: false };
     }
     let r: ReturnType<typeof act>;
     try {
