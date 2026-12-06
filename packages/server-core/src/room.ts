@@ -250,7 +250,9 @@ export class Room {
     let x = spawn.x;
     let y = spawn.y;
     let resumed = false;
-    const stored = key ? this.opts.store!.loadPlayer(key) : null;
+    const loaded = key ? this.opts.store!.loadPlayer(key) : null;
+    // Only the player's own part is taken from a save: a save holding world keys (market, nodes…) must never overwrite the shared world.
+    const stored = loaded ? { ...loaded, state: splitState(loaded.state as unknown as VillageState).player } : null;
     if (stored && mergeState(this.world, stored.state).v === mergeState(this.world, fresh).v) {
       // Catch the player up on the time they were away, the way offline progress works.
       const away = Math.min(Math.max(0, now - stored.savedAtMs), 7 * 24 * 3600_000);
