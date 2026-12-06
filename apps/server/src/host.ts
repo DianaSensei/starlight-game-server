@@ -13,6 +13,7 @@ import { CONTENT } from '@starlight/content/content';
 import { Room } from '@starlight/server-core';
 import { newVillage } from '@starlight/sim/village';
 import { buildVillage, walkable } from '@starlight/sim/world/world';
+import { pickNodeSpot } from '@starlight/sim/world/nodeSpots';
 import { attachGameSocket } from './gameSocket';
 import { FileStore } from './fileStore';
 
@@ -28,6 +29,7 @@ const room = new Room({
   nodes: world.nodes,
   walkable: (x, y) => walkable(world, x, y),
   spawn: world.spawn,
+  placeNode: (state, id) => pickNodeSpot(world, state, id, world.spawn, Math.random),
   store: new FileStore(process.env.DATA_DIR ?? './data'),
 });
 
