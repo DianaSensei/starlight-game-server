@@ -174,6 +174,36 @@ describe('Room with several players', () => {
     expect(picked).toHaveLength(1);
   });
 
+  it('a node is never placed on a land parcel or on a building of a player in the room', () => {
+    const kind = Object.keys(CONTENT.building.buildables).find((k) => !CONTENT.building.buildables[k].water)!;
+    const free = { x: tree.x + 1, y: tree.y + 1 };
+    // Land first: the picker keeps answering with a tile inside a parcel.
+    let answer = { x: free.x, y: free.y };
+    const parcels = [{ id: 'p', x0: free.x, y0: free.y, w: 2, h: 2 }];
+    const store = new MemoryStore();
+    const state = fresh();
+    store.savePlayer('secretkey1', { name: 'Farmer', x: tree.x, y: tree.y, savedAtMs: 0, state: { ...state, structures: [{ id: 'struct:1', kind, x: free.x + 5, y: free.y + 5 }] } as never });
+    const { room, clock, send, hello, of } = setup(1, { ...at, store, parcels, placeNode: () => answer });
+    send('c1', { t: 'hello', v: PROTOCOL_VERSION, name: 'Farmer', resume: 'secretkey1' });
+    let seq = 0;
+    while (!room.stateOf('c1')!.nodes[tree.id]?.gone) {
+      clock.t += 300;
+      expect(of(send('c1', cmd(++seq, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(true);
+    }
+    clock.t += (CONTENT.nodeTypes[tree.type].respawnMinutes! + 2) * 60_000;
+    room.tick();
+    expect(room.stateOf('c1')!.nodes[tree.id]).toMatchObject({ gone: true, place: true }); // refused: on a parcel
+    answer = { x: free.x + 5, y: free.y + 5 }; // the player's building
+    clock.t += 1000;
+    room.tick();
+    expect(room.stateOf('c1')!.nodes[tree.id]).toMatchObject({ gone: true, place: true });
+    answer = { x: free.x + 10, y: free.y + 10 }; // open ground
+    clock.t += 1000;
+    room.tick();
+    expect(room.stateOf('c1')!.nodes[tree.id]).toMatchObject({ gone: false, place: false, x: free.x + 10, y: free.y + 10 });
+    void hello;
+  });
+
   it('gathers closer together than the pace limit are refused, and a player who keeps doing it is kicked', () => {
     const { room, clock, send, hello, of } = setup(1, at);
     hello('a');
