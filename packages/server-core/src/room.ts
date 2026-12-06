@@ -35,6 +35,8 @@ export const PERFECT_FISH_MIN_MS = 2500;
 /** A player refused as too fast this many times within STRIKE_WINDOW_MS is disconnected. */
 export const STRIKES_TO_KICK = 12;
 export const STRIKE_WINDOW_MS = 30_000;
+/** Commands that change the shared world (nodes, market, buildings): it is saved at the next tick after one of them. */
+const SHARED_KINDS = new Set(['gather', 'buy', 'sell', 'build', 'demolish', 'fillPond', 'deliver', 'turnin']);
 /** Chat pace per player: at least this many ms between lines, and at most CHAT_BURST lines in CHAT_WINDOW_MS. */
 export const CHAT_MIN_GAP_MS = 500;
 export const CHAT_BURST = 8;
@@ -150,6 +152,7 @@ export class Room {
     const p = this.players.get(id);
     if (p) this.save(p);
     this.players.delete(id);
+    if (!this.players.size) this.saveWorld();
   }
 
   /** Write everyone and the world to the store (call before shutting down). */
@@ -158,6 +161,8 @@ export class Room {
     this.saveWorld();
   }
 
+  /** A command changed something everyone shares: the world is written at the next tick, not 30 ticks later. */
+  private worldDirty = false;
   private lastWorldSaved = '';
   private saveWorld(): void {
     const store = this.opts.store;
@@ -317,6 +322,7 @@ export class Room {
       return fail('invalid action');
     }
     if (!r.ok) return fail(r.reason);
+    if (SHARED_KINDS.has(action.kind)) this.worldDirty = true;
     if (action.kind === 'defeat') takeOne(p.stock, action.monster, this.opts.content, this.opts.now());
     this.store(p, r.state);
     return [{ to: p.id, msg: { t: 'result', seq, ok: true, events: r.events } }, this.snapshot(p)];
@@ -350,6 +356,10 @@ export class Room {
     if (this.opts.store && this.tickNo % (this.opts.autosaveEveryTicks ?? 30) === 0) {
       for (const p of this.players.values()) this.save(p);
       this.saveWorld();
+      this.worldDirty = false;
+    } else if (this.opts.store && this.worldDirty) {
+      this.saveWorld();
+      this.worldDirty = false;
     }
     for (const p of this.players.values()) {
       const snap = this.snapshot(p, true);

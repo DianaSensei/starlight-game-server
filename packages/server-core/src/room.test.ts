@@ -200,6 +200,31 @@ describe('Room with several players', () => {
     expect(of(send('a', cmd(2, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(true);
   });
 
+  it('the world is saved at the next tick after a shared change, not only every 30 ticks, and when the last player leaves', () => {
+    class CountingStore extends MemoryStore {
+      worldSaves = 0;
+      override saveWorld(w: Parameters<MemoryStore['saveWorld']>[0]): void {
+        this.worldSaves++;
+        super.saveWorld(w);
+      }
+    }
+    const store = new CountingStore();
+    const { room, clock, send, hello, of } = setup(1, { ...at, store, autosaveEveryTicks: 1000 });
+    hello('a');
+    clock.t += 1000;
+    room.tick();
+    const base = store.worldSaves;
+    clock.t += 1000;
+    expect(of(send('a', cmd(1, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(true);
+    expect(store.worldSaves).toBe(base); // not written inside the command
+    room.tick();
+    expect(store.worldSaves).toBe(base + 1);
+    expect(store.world?.nodes[tree.id]?.stock).toBe(CONTENT.nodeTypes[tree.type].stock - 1);
+    clock.t += 1000;
+    room.tick();
+    expect(store.worldSaves).toBe(base + 1); // nothing changed since: nothing written
+  });
+
   it('gathering from far away is refused', () => {
     const { send, hello, of } = setup(1, { ...at, spawn: { x: tree.x + 20, y: tree.y } });
     hello('a');
