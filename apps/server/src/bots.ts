@@ -47,7 +47,14 @@ export async function runBots(bots: number, seconds: number, tickMs = 1000): Pro
     nodes: world.nodes,
     walkable: (x, y) => walkable(world, x, y),
     spawn: world.spawn,
-    placeNode: (state, id) => pickNodeSpot(world, state, id, world.spawn, Math.random),
+    parcels: world.parcels,
+    placeNode: (state, id, occupied) => {
+      for (let i = 0; i < 30; i++) {
+        const at = pickNodeSpot(world, state, id, world.spawn, Math.random);
+        if (!at || !occupied.has(`${at.x},${at.y}`)) return at;
+      }
+      return null;
+    },
     newState: () => newVillage(CONTENT, world.parcels, 7, Date.now(), world.nodes),
   });
   const tickTimes: number[] = [];

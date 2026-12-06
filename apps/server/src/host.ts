@@ -29,7 +29,15 @@ const room = new Room({
   nodes: world.nodes,
   walkable: (x, y) => walkable(world, x, y),
   spawn: world.spawn,
-  placeNode: (state, id) => pickNodeSpot(world, state, id, world.spawn, Math.random),
+  parcels: world.parcels,
+  placeNode: (state, id, occupied) => {
+    // The picker is random: ask again a few times if it lands on someone's farm.
+    for (let i = 0; i < 30; i++) {
+      const at = pickNodeSpot(world, state, id, world.spawn, Math.random);
+      if (!at || !occupied.has(`${at.x},${at.y}`)) return at;
+    }
+    return null;
+  },
   store: new FileStore(process.env.DATA_DIR ?? './data'),
 });
 

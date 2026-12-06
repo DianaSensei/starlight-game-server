@@ -16,7 +16,8 @@ import type { Content } from '@starlight/content/content';
 import { anchorFor, isInReach } from '@starlight/sim/anchors';
 import { COMMAND_KINDS, PROTOCOL_VERSION, parseClientMessage, type ClientMessage, type PlayerView, type Prefs, type ServerMessage } from '@starlight/net-protocol';
 import { mergeState, splitState, type PlayerState, type WorldState } from '@starlight/sim/stateSplit';
-import { act, advance, type NodeSpot, type VillageEvent, type VillageState } from '@starlight/sim/village';
+import { footprint } from '@starlight/sim/building';
+import { act, advance, type NodeSpot, type ParcelSpot, type VillageEvent, type VillageState } from '@starlight/sim/village';
 import type { RoomStore } from './store';
 import { available, takeOne, type Stock } from './spawnStock';
 
@@ -59,7 +60,9 @@ export interface RoomOptions {
   /** Terrain check for moves (tile coordinates). Default: everything walkable. */
   walkable?: (tx: number, ty: number) => boolean;
   /** Where a node that is due back (`place: true`) comes back: the server places it, clients never do. Null when there is no free spot yet. */
-  placeNode?: (state: VillageState, id: string) => { x: number; y: number } | null;
+  placeNode?: (state: VillageState, id: string, occupied: ReadonlySet<string>) => { x: number; y: number } | null;
+  /** Every land parcel on the map: a node never comes back on one, whoever rents it (also players who are not online). */
+  parcels?: ParcelSpot[];
   /** Where a new player appears. */
   spawn?: { x: number; y: number };
   /** Keeps players and the world between connections and restarts. Without it a dropped player is gone. */
@@ -384,6 +387,23 @@ export class Room {
     return out;
   }
 
+  /** "x,y" of every tile that belongs to someone's farm: all land parcels, plus the buildings of the players in the room. */
+  private farmTiles(): Set<string> {
+    const out = new Set<string>();
+    const rect = (x0: number, y0: number, w: number, h: number) => {
+      for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) out.add(`${x},${y}`);
+    };
+    for (const q of this.opts.parcels ?? []) rect(q.x0, q.y0, q.w, q.h);
+    for (const p of this.players.values()) {
+      for (const st of p.state.structures ?? []) {
+        const f = footprint(st.kind, this.opts.content, !!st.r);
+        rect(st.x, st.y, f?.w ?? 1, f?.h ?? 1);
+      }
+      for (const pl of p.state.plots ?? []) rect(pl.x0, pl.y0, pl.w, pl.h);
+    }
+    return out;
+  }
+
   /** Nodes whose respawn time is up come back now, at a spot the server picks (the same for everyone). */
   private placeDueNodes(): VillageEvent[] {
     const pick = this.opts.placeNode;
@@ -392,8 +412,10 @@ export class Room {
     for (const [id, n] of Object.entries(this.world.nodes)) {
       if (!n.place) continue;
       const base = mergeState(this.world, this.template);
-      const at = pick(base, id);
-      if (!at) continue;
+      const occupied = this.farmTiles();
+      const at = pick(base, id, occupied);
+      // The picker is told what to avoid, but the room has the last word: a spot on someone's land waits for the next tick.
+      if (!at || occupied.has(`${at.x},${at.y}`)) continue;
       const r = act(base, { kind: 'placeNode', node: id, x: at.x, y: at.y }, this.opts.content);
       if (!r.ok) continue;
       this.world = splitState(r.state).world;
