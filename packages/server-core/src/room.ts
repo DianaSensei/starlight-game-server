@@ -30,7 +30,11 @@ export const GATHER_RANGE = 2.5;
 /** Fewest ms between two claims of the same combat result from one player (a kill, a hit taken, a chest). */
 export const COMBAT_MIN_GAP_MS: Record<string, number> = { defeat: 800, hurt: 250, openChest: 1500 };
 /** Fewest ms between two gathers or two casts from one player: faster is a script, not a hand. */
-export const WORK_MIN_GAP_MS: Record<string, number> = { gather: 250, fish: 1000 };
+export const WORK_MIN_GAP_MS: Record<string, number> = { gather: 250, gatherStart: 250, fish: 1000 };
+/** A gather completes only after this share of the job's length has passed on the server's own clock (the rest is network slack). */
+export const GATHER_TIME_SHARE = 0.9;
+/** ...minus this many ms, for timer granularity. */
+export const GATHER_TIME_SLACK_MS = 150;
 /** A fish catch only counts as `perfect` when this long has passed since the last cast (a real minigame takes longer). */
 export const PERFECT_FISH_MIN_MS = 2500;
 /** A player refused as too fast this many times within STRIKE_WINDOW_MS is disconnected. */
@@ -89,6 +93,8 @@ interface Player {
   lastSaved: string;
   /** When each combat result was last accepted (ms), for COMBAT_MIN_GAP_MS. */
   lastCombat: Record<string, number>;
+  /** The timed gather job in progress, with the server's own start time (never the client's). */
+  job?: { node: string; startedAt: number; durMs: number } | null;
   /** Monsters the world could have spawned for this player, see spawnStock. */
   stock: Stock;
   /** The player's own settings (HUD places, zoom), kept with the character. */
@@ -281,7 +287,17 @@ export class Room {
     p.x = x;
     p.y = y;
     p.lastMoveMs = now;
+    // Walking away from the node drops the job: nothing was spent, nothing is given.
+    if (p.job) {
+      const spot = this.nodeSpots.get(p.job.node);
+      if (!spot || Math.hypot(spot.x - x, spot.y - y) > GATHER_RANGE + 1) this.dropJob(p);
+    }
     return [];
+  }
+
+  private dropJob(p: Player): void {
+    p.job = null;
+    if (p.state.work) p.state = { ...p.state, work: null };
   }
 
   private kicked: string[] = [];
@@ -302,7 +318,11 @@ export class Room {
   private command(p: Player, seq: number, action: Parameters<typeof act>[1]): Outbound[] {
     if (!(COMMAND_KINDS as readonly string[]).includes(action.kind)) return [this.err(p.id, 'forbidden', 'command not allowed')];
     const fail = (reason: string): Outbound[] => [{ to: p.id, msg: { t: 'result', seq, ok: false, reason } }];
-    if (action.kind === 'gather') {
+    if (action.kind === 'gatherCancel') {
+      this.dropJob(p);
+      return [{ to: p.id, msg: { t: 'result', seq, ok: true, events: [] } }];
+    }
+    if (action.kind === 'gather' || action.kind === 'gatherStart') {
       const spot = this.nodeSpots.get(action.node);
       if (!spot) return fail('Không có gì để khai thác ở đây.');
       if (Math.hypot(spot.x - p.x, spot.y - p.y) > GATHER_RANGE) return fail('Đứng gần hơn để khai thác.');
@@ -319,6 +339,12 @@ export class Room {
       // The client says how well the cast went; the server only believes a catch that took a plausible time.
       if (action.kind === 'fish' && action.perfect && t - last < PERFECT_FISH_MIN_MS) action = { ...action, perfect: false };
     }
+    if (action.kind === 'gather') {
+      // The job must have run for (almost) its whole length by the server's own clock.
+      const job = p.job;
+      if (!job || job.node !== action.node) return fail('Hãy bắt đầu khai thác trước.');
+      if (this.opts.now() - job.startedAt < job.durMs * GATHER_TIME_SHARE - GATHER_TIME_SLACK_MS) return fail('Chưa xong, chờ thêm chút nữa.');
+    }
     let r: ReturnType<typeof act>;
     try {
       r = act(mergeState(this.world, p.state), action, this.opts.content);
@@ -326,7 +352,9 @@ export class Room {
       // A malformed action must never take the room down.
       return fail('invalid action');
     }
+    if (action.kind === 'gather') p.job = null; // a finished or refused completion ends the job either way
     if (!r.ok) return fail(r.reason);
+    if (action.kind === 'gatherStart') p.job = { node: action.node, startedAt: this.opts.now(), durMs: r.state.work?.durMs ?? 0 };
     if (SHARED_KINDS.has(action.kind)) this.worldDirty = true;
     if (action.kind === 'defeat') takeOne(p.stock, action.monster, this.opts.content, this.opts.now());
     this.store(p, r.state);

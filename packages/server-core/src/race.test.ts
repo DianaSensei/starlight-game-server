@@ -21,21 +21,26 @@ describe('several players racing for the same node', () => {
     let wins = 0;
     let losses = 0;
     let goneEvents = 0;
-    // Everyone swings every round, in a rotating order, as fast as the pace limit allows.
+    const send = (id: string, action: unknown): Outbound[] => room.receive(id, JSON.stringify({ t: 'cmd', seq: ++seq, action }));
+    const result = (out: Outbound[]) => out.map((o) => o.msg).find((m): m is Extract<ServerMessage, { t: 'result' }> => m.t === 'result')!;
+    // Every round everyone starts the same job, the time passes, and they complete it in a rotating order (the node's stock is taken on completion).
     for (let round = 0; round < stock + 5; round++) {
       clock.t += WORK_MIN_GAP_MS.gather;
-      for (let k = 0; k < N; k++) {
-        const id = ids[(round + k) % N];
-        const out: Outbound[] = room.receive(id, JSON.stringify({ t: 'cmd', seq: ++seq, action: { kind: 'gather', node: tree.id } }));
-        const res = out.map((o) => o.msg).find((m): m is Extract<ServerMessage, { t: 'result' }> => m.t === 'result')!;
+      const working = ids.filter((id) => result(send(id, { kind: 'gatherStart', node: tree.id })).ok);
+      clock.t += 4500;
+      room.tick();
+      for (let k = 0; k < working.length; k++) {
+        const res = result(send(working[(round + k) % working.length], { kind: 'gather', node: tree.id }));
         if (res.ok) {
           wins++;
           goneEvents += res.events.filter((e) => e.type === 'nodeGone').length;
-        } else losses++;
+        } else {
+          losses++;
+          expect(res).toMatchObject({ reason: 'Người khác đã lấy trước rồi.' });
+        }
       }
     }
     expect(wins).toBe(stock);
-    expect(losses).toBe((stock + 5) * N - stock);
     expect(goneEvents).toBe(1);
     const logs = ids.map((id) => room.stateOf(id)!.items['res:log'] ?? 0);
     const total = logs.reduce((a, b) => a + b, 0);

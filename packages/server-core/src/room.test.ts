@@ -15,19 +15,27 @@ function setup(maxPlayers = 1, extra: Partial<ConstructorParameters<typeof Room>
   const send = (id: string, m: unknown) => room.receive(id, JSON.stringify(m));
   const of = <T extends ServerMessage['t']>(out: Outbound[], t: T) => out.filter((o) => o.msg.t === t).map((o) => o.msg as Extract<ServerMessage, { t: T }>);
   const hello = (id = 'c1') => send(id, { t: 'hello', v: PROTOCOL_VERSION, name: 'Tester' });
-  return { room, clock, send, of, hello };
+  /** A whole timed gather: start the job, let its time pass (and the world tick), complete it. Returns the completion's output (or the refused start's). */
+  const gather = (id: string, seq: number, node: string, wait = 4500): Outbound[] => {
+    const start = send(id, { t: 'cmd', seq, action: { kind: 'gatherStart', node } });
+    if (!of(start, 'result')[0].ok) return start;
+    clock.t += wait;
+    room.tick();
+    return send(id, { t: 'cmd', seq, action: { kind: 'gather', node } });
+  };
+  return { room, clock, send, of, hello, gather };
 }
 
 describe('Room', () => {
   it('welcomes a player with a full snapshot', () => {
-    const { hello, of } = setup();
+    const { hello, of, gather } = setup();
     const out = hello();
     expect(of(out, 'welcome')[0].playerId).toBe('c1');
     expect(of(out, 'snapshot')[0].state.seed).toBe(11);
   });
 
   it('refuses commands before hello, wrong protocol version, junk and a second player', () => {
-    const { send, hello, of } = setup();
+    const { send, hello, of, gather } = setup();
     expect(of(send('c1', { t: 'cmd', seq: 1, action: { kind: 'till', x: 0, y: 0 } }), 'error')[0].code).toBe('not-joined');
     expect(of(send('c1', { t: 'hello', v: 999, name: 'A' }), 'error')[0].code).toBe('version');
     expect(of(send('c1', { t: 'bogus' }), 'error')[0].code).toBe('bad-message');
@@ -37,12 +45,12 @@ describe('Room', () => {
   });
 
   it('answers ping', () => {
-    const { send, of } = setup();
+    const { send, of, gather } = setup();
     expect(of(send('x', { t: 'ping', n: 7 }), 'pong')[0].n).toBe(7);
   });
 
   it('a bad action fails the command, not the room', () => {
-    const { send, hello, of } = setup();
+    const { send, hello, of, gather } = setup();
     hello();
     const r = of(send('c1', { t: 'cmd', seq: 5, action: { kind: 'plant', x: 999, y: 999, crop: 'nope' } }), 'result')[0];
     expect(r.ok).toBe(false);
@@ -52,7 +60,7 @@ describe('Room', () => {
 
   it('plays a farm loop over the protocol and ends in the same state as the offline engine', () => {
     // Spawn next to Mira's stall: buying needs the shopkeeper within reach (she stands at 22,15).
-    const { room, clock, send, hello, of } = setup(1, { spawn: { x: 21, y: 14 } });
+    const { room, clock, send, hello, of, gather } = setup(1, { spawn: { x: 21, y: 14 } });
     hello();
     // Offline reference: same actions at the same times through act/advance.
     let ref = fresh();
@@ -86,7 +94,7 @@ describe('Room', () => {
   });
 
   it('tick sends a snapshot only when state changed', () => {
-    const { room, clock, hello, of } = setup();
+    const { room, clock, hello, of, gather } = setup();
     hello();
     clock.t = 5_000;
     expect(of(room.tick(), 'snapshot').length).toBeLessThanOrEqual(1);
@@ -95,7 +103,7 @@ describe('Room', () => {
   });
 
   it('leave frees the seat', () => {
-    const { room, hello, of } = setup();
+    const { room, hello, of, gather } = setup();
     hello('c1');
     room.leave('c1');
     expect(of(hello('c2'), 'welcome')).toHaveLength(1);
@@ -109,7 +117,7 @@ describe('Room with several players', () => {
   const cmd = (seq: number, action: Action) => ({ t: 'cmd', seq, action });
 
   it('players have their own gold and plots but share one world clock', () => {
-    const { room, clock, send, hello } = setup(2, at);
+    const { room, clock, send, hello, gather } = setup(2, at);
     hello('a');
     hello('b');
     clock.t = 10_000;
@@ -121,7 +129,7 @@ describe('Room with several players', () => {
   });
 
   it('two players cannot both take the last of a shared node: the second finds it gone', () => {
-    const { room, clock, send, hello, of } = setup(2, at);
+    const { room, clock, send, hello, of, gather } = setup(2, at);
     hello('a');
     hello('b');
     const stockOf = () => room.stateOf('a')!.nodes[tree.id]?.stock ?? CONTENT.nodeTypes[tree.type].stock;
@@ -131,12 +139,12 @@ describe('Room with several players', () => {
     let seq = 0;
     while (stockOf() > 1) {
       clock.t += 300; // gathers closer together than this are refused as too fast
-      expect(of(send('a', cmd(++seq, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(true);
+      expect(of(gather('a', ++seq, tree.id), 'result')[0].ok).toBe(true);
     }
     clock.t += 300;
     // b takes the last unit, so a's next attempt must fail.
-    expect(of(send('b', cmd(1, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(true);
-    expect(of(send('a', cmd(++seq, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(false);
+    expect(of(gather('b', 1, tree.id), 'result')[0].ok).toBe(true);
+    expect(of(gather('a', ++seq, tree.id), 'result')[0].ok).toBe(false);
     // The totals match what left the node (a bonus can add one extra item per gather).
     const logs = (id: string) => room.stateOf(id)!.items['res:log'] ?? 0;
     expect(logs('a') + logs('b')).toBeGreaterThanOrEqual(total);
@@ -150,13 +158,13 @@ describe('Room with several players', () => {
       picked.push(at);
       return at;
     };
-    const { room, clock, send, hello, of } = setup(2, { ...at, placeNode });
+    const { room, clock, send, hello, of, gather } = setup(2, { ...at, placeNode });
     hello('a');
     hello('b');
     let seq = 0;
     while (!room.stateOf('a')!.nodes[tree.id]?.gone) {
       clock.t += 300;
-      expect(of(send('a', cmd(++seq, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(true);
+      expect(of(gather('a', ++seq, tree.id), 'result')[0].ok).toBe(true);
     }
     // Not yet due: nothing is placed.
     clock.t += 1000;
@@ -184,12 +192,12 @@ describe('Room with several players', () => {
     const store = new MemoryStore();
     const state = fresh();
     store.savePlayer('secretkey1', { name: 'Farmer', x: tree.x, y: tree.y, savedAtMs: 0, state: { ...state, structures: [{ id: 'struct:1', kind, x: free.x + 5, y: free.y + 5 }] } as never });
-    const { room, clock, send, hello, of } = setup(1, { ...at, store, parcels, placeNode: () => answer });
+    const { room, clock, send, hello, of, gather } = setup(1, { ...at, store, parcels, placeNode: () => answer });
     send('c1', { t: 'hello', v: PROTOCOL_VERSION, name: 'Farmer', resume: 'secretkey1' });
     let seq = 0;
     while (!room.stateOf('c1')!.nodes[tree.id]?.gone) {
       clock.t += 300;
-      expect(of(send('c1', cmd(++seq, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(true);
+      expect(of(gather('c1', ++seq, tree.id), 'result')[0].ok).toBe(true);
     }
     clock.t += (CONTENT.nodeTypes[tree.type].respawnMinutes! + 2) * 60_000;
     room.tick();
@@ -206,10 +214,10 @@ describe('Room with several players', () => {
   });
 
   it('gathers closer together than the pace limit are refused, and a player who keeps doing it is kicked', () => {
-    const { room, clock, send, hello, of } = setup(1, at);
+    const { room, clock, send, hello, of, gather } = setup(1, at);
     hello('a');
     clock.t += 1000;
-    expect(of(send('a', cmd(1, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(true);
+    expect(of(gather('a', 1, tree.id), 'result')[0].ok).toBe(true);
     let seq = 1;
     let kicked: string[] = [];
     for (let i = 0; i < STRIKES_TO_KICK + 2 && !kicked.length; i++) {
@@ -223,12 +231,12 @@ describe('Room with several players', () => {
   });
 
   it('a gather after the pace limit is fine again', () => {
-    const { clock, send, hello, of } = setup(1, at);
+    const { clock, send, hello, of, gather } = setup(1, at);
     hello('a');
     clock.t += 1000;
-    expect(of(send('a', cmd(1, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(true);
+    expect(of(gather('a', 1, tree.id), 'result')[0].ok).toBe(true);
     clock.t += WORK_MIN_GAP_MS.gather;
-    expect(of(send('a', cmd(2, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(true);
+    expect(of(gather('a', 2, tree.id), 'result')[0].ok).toBe(true); // a fresh job each time
   });
 
   it('the world is saved at the next tick after a shared change, not only every 30 ticks, and when the last player leaves', () => {
@@ -240,13 +248,13 @@ describe('Room with several players', () => {
       }
     }
     const store = new CountingStore();
-    const { room, clock, send, hello, of } = setup(1, { ...at, store, autosaveEveryTicks: 1000 });
+    const { room, clock, send, hello, of, gather } = setup(1, { ...at, store, autosaveEveryTicks: 1000 });
     hello('a');
     clock.t += 1000;
     room.tick();
     const base = store.worldSaves;
     clock.t += 1000;
-    expect(of(send('a', cmd(1, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(true);
+    expect(of(gather('a', 1, tree.id), 'result')[0].ok).toBe(true);
     expect(store.worldSaves).toBe(base); // not written inside the command
     room.tick();
     expect(store.worldSaves).toBe(base + 1);
@@ -256,15 +264,83 @@ describe('Room with several players', () => {
     expect(store.worldSaves).toBe(base + 1); // nothing changed since: nothing written
   });
 
-  it('gathering from far away is refused', () => {
-    const { send, hello, of } = setup(1, { ...at, spawn: { x: tree.x + 20, y: tree.y } });
+  it('a gather needs a job and its time: too early, without a start, or on another node is refused', () => {
+    const { room, clock, send, hello, of } = setup(1, at);
     hello('a');
-    const r = of(send('a', cmd(1, { kind: 'gather', node: tree.id })), 'result')[0];
+    const reason = (out: Outbound[]) => (of(out, 'result')[0] as { reason?: string }).reason;
+    clock.t += 1000;
+    expect(reason(send('a', cmd(1, { kind: 'gather', node: tree.id })))).toContain('bắt đầu');
+    expect(of(send('a', cmd(2, { kind: 'gatherStart', node: tree.id })), 'result')[0].ok).toBe(true);
+    clock.t += 500;
+    room.tick();
+    expect(reason(send('a', cmd(3, { kind: 'gather', node: tree.id })))).toContain('Chưa xong');
+    // The refusal did not end the job: it completes once the time has passed.
+    clock.t += 4000;
+    room.tick();
+    expect(of(send('a', cmd(4, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(true);
+    // One job, one completion.
+    clock.t += 1000;
+    expect(reason(send('a', cmd(5, { kind: 'gather', node: tree.id })))).toContain('bắt đầu');
+  });
+
+  it('cancelling drops the job and nothing is spent or given; walking away does the same', () => {
+    const { room, clock, send, hello, of } = setup(1, at);
+    hello('a');
+    clock.t += 1000;
+    const before = room.stateOf('a')!;
+    expect(of(send('a', cmd(1, { kind: 'gatherStart', node: tree.id })), 'result')[0].ok).toBe(true);
+    expect(of(send('a', cmd(2, { kind: 'gatherCancel' })), 'result')[0].ok).toBe(true);
+    clock.t += 5000;
+    room.tick();
+    expect(of(send('a', cmd(3, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(false);
+    expect(room.stateOf('a')!.items).toEqual(before.items);
+    expect(room.stateOf('a')!.stamina).toBe(before.stamina);
+    // Walk away (a step the speed limit allows, far from the node) after starting again.
+    clock.t += 1000;
+    expect(of(send('a', cmd(4, { kind: 'gatherStart', node: tree.id })), 'result')[0].ok).toBe(true);
+    for (let i = 1; i <= 4; i++) {
+      clock.t += 1000;
+      send('a', { t: 'move', seq: 10 + i, x: tree.x + 2 * i, y: tree.y });
+    }
+    clock.t += 5000;
+    room.tick();
+    expect(of(send('a', cmd(20, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(false);
+  });
+
+  it('someone else finishing first: the slower player is told so and nothing is spent', () => {
+    const { room, clock, send, hello, of, gather } = setup(2, at);
+    hello('a');
+    hello('b');
+    // Leave one unit on the node.
+    const stockOf = () => room.stateOf('a')!.nodes[tree.id]?.stock ?? CONTENT.nodeTypes[tree.type].stock;
+    let seq = 0;
+    while (stockOf() > 1) {
+      clock.t += 300;
+      expect(of(gather('a', ++seq, tree.id), 'result')[0].ok).toBe(true);
+    }
+    clock.t += 300;
+    expect(of(send('a', cmd(100, { kind: 'gatherStart', node: tree.id })), 'result')[0].ok).toBe(true);
+    expect(of(send('b', cmd(101, { kind: 'gatherStart', node: tree.id })), 'result')[0].ok).toBe(true);
+    clock.t += 4500;
+    room.tick();
+    const staminaA = room.stateOf('a')!.stamina;
+    // b completes first.
+    expect(of(send('b', cmd(102, { kind: 'gather', node: tree.id })), 'result')[0].ok).toBe(true);
+    const late = of(send('a', cmd(103, { kind: 'gather', node: tree.id })), 'result')[0] as { ok: boolean; reason?: string };
+    expect(late.ok).toBe(false);
+    expect(late.reason).toBe('Người khác đã lấy trước rồi.');
+    expect(room.stateOf('a')!.stamina).toBe(staminaA);
+  });
+
+  it('gathering from far away is refused', () => {
+    const { send, hello, of, gather } = setup(1, { ...at, spawn: { x: tree.x + 20, y: tree.y } });
+    hello('a');
+    const r = of(gather('a', 1, tree.id), 'result')[0];
     expect(r.ok).toBe(false);
   });
 
   it('presenceTick sends positions between world ticks, only when something changed', () => {
-    const { clock, send, hello, of, room } = setup(2, { spawn: { x: 10, y: 10 } });
+    const { clock, send, hello, of, room, gather } = setup(2, { spawn: { x: 10, y: 10 } });
     hello('a');
     hello('b');
     room.presenceTick(); // first view of each other
@@ -287,7 +363,7 @@ describe('Room with several players', () => {
   });
 
   it('moves are limited by speed and terrain', () => {
-    const { clock, send, hello, of, room } = setup(1, { spawn: { x: 10, y: 10 }, walkable: (x, y) => !(x === 12 && y === 10) });
+    const { clock, send, hello, of, room, gather } = setup(1, { spawn: { x: 10, y: 10 }, walkable: (x, y) => !(x === 12 && y === 10) });
     hello('a');
     clock.t = 1000;
     expect(send('a', { t: 'move', seq: 1, x: 12.4, y: 10 })).toHaveLength(1); // 12.4 rounds to the blocked tile 12
@@ -299,7 +375,7 @@ describe('Room with several players', () => {
   });
 
   it('players see each other nearby, not far away, and only when it changes', () => {
-    const { room, clock, send, hello, of } = setup(3, { spawn: { x: 10, y: 10 } });
+    const { room, clock, send, hello, of, gather } = setup(3, { spawn: { x: 10, y: 10 } });
     hello('a');
     hello('b');
     hello('c');
@@ -320,7 +396,7 @@ describe('Room with several players', () => {
   });
 
   it('the world keeps its clock running with an empty room', () => {
-    const { room, clock, hello, send } = setup(2);
+    const { room, clock, hello, send, gather } = setup(2);
     const before = room.worldState.gameMs;
     clock.t = 30_000;
     room.tick();
@@ -376,7 +452,7 @@ describe('Room with several players', () => {
 
   describe('combat claims', () => {
     it('refuses a kill claimed from far away and kills claimed faster than the pace limit', () => {
-      const { hello, send, room, clock, of } = setup();
+      const { hello, send, room, clock, of, gather } = setup();
       hello();
       const z = CONTENT.combat.zones[0];
       const [x0, y0] = z.area;
@@ -397,7 +473,7 @@ describe('Room with several players', () => {
     });
 
     it('refuses kills beyond what the zone could have spawned until it refills', () => {
-      const { hello, send, room, clock, of } = setup();
+      const { hello, send, room, clock, of, gather } = setup();
       hello();
       const z = CONTENT.combat.zones.find((q) => !CONTENT.combat.monsters[q.monster].boss)!;
       const cap = CONTENT.combat.zones.filter((q) => q.monster === z.monster).reduce((a, q) => a + q.max, 0);
@@ -469,7 +545,7 @@ describe('chat', () => {
     const failures: string[] = [];
     for (const r of CONTENT.residents.filter((x) => x.places.home[0] < 26)) {
       for (const [place, [px, py]] of Object.entries(r.places)) {
-        const { send, hello, of } = setup(1, { spawn: { x: px, y: py + 1 } });
+        const { send, hello, of, gather } = setup(1, { spawn: { x: px, y: py + 1 } });
         hello();
         const res = of(send('c1', { t: 'cmd', seq: 1, action: { kind: 'talk', npc: r.id } }), 'result')[0];
         if (!res.ok) failures.push(`${r.id}.${place} (${px},${py}): ${res.reason}`);
@@ -479,7 +555,7 @@ describe('chat', () => {
   });
 
   it('and is refused from far away', () => {
-    const { send, hello, of } = setup(1, { spawn: { x: 12, y: 14 } });
+    const { send, hello, of, gather } = setup(1, { spawn: { x: 12, y: 14 } });
     hello();
     const sera = CONTENT.residents.find((x) => x.id === 'hunter')!;
     expect(sera.places.home[1]).toBeGreaterThan(26);
