@@ -24,6 +24,10 @@ export interface RoomStore {
   savePlayer(key: string, p: StoredPlayer): void;
   loadWorld(): WorldState | null;
   saveWorld(w: WorldState): void;
+  /** Copy everything kept so far somewhere safe before a reset; returns the backup's name (a folder), or null when there is nothing to copy. Throws when the copy fails. */
+  backup?(): string | null;
+  /** Delete every saved player (a reset of everything). */
+  clearPlayers?(): void;
 }
 
 /** In memory only: for tests and for hosts that do not need to survive a restart. */
@@ -42,5 +46,13 @@ export class MemoryStore implements RoomStore {
   }
   saveWorld(w: WorldState): void {
     this.world = JSON.parse(JSON.stringify(w)) as WorldState;
+  }
+  backups: Array<{ players: Map<string, StoredPlayer>; world: WorldState | null }> = [];
+  backup(): string | null {
+    this.backups.push({ players: new Map(this.players), world: this.world });
+    return `backup-${this.backups.length}`;
+  }
+  clearPlayers(): void {
+    this.players = new Map();
   }
 }

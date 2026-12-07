@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RoomStore, StoredPlayer } from '@starlight/server-core';
 import type { WorldState } from '@starlight/sim/stateSplit';
@@ -37,4 +37,26 @@ export class FileStore implements RoomStore {
   saveWorld(w: WorldState): void {
     this.write(join(this.dir, 'world.json'), w);
   }
+  /** Copy `players/` and `world.json` into `backups/<timestamp>/` and keep the newest KEEP_BACKUPS. Returns the folder name. */
+  backup(): string | null {
+    const players = join(this.dir, 'players');
+    const world = join(this.dir, 'world.json');
+    if (!existsSync(world) && !readdirSync(players).length) return null;
+    const name = new Date().toISOString().replace(/[:.]/g, '-');
+    const to = join(this.dir, 'backups', name);
+    mkdirSync(to, { recursive: true });
+    cpSync(players, join(to, 'players'), { recursive: true });
+    if (existsSync(world)) cpSync(world, join(to, 'world.json'));
+    const all = readdirSync(join(this.dir, 'backups')).sort();
+    for (const old of all.slice(0, Math.max(0, all.length - KEEP_BACKUPS))) rmSync(join(this.dir, 'backups', old), { recursive: true, force: true });
+    return name;
+  }
+  clearPlayers(): void {
+    const players = join(this.dir, 'players');
+    rmSync(players, { recursive: true, force: true });
+    mkdirSync(players, { recursive: true });
+  }
 }
+
+/** How many reset backups stay on disk. */
+export const KEEP_BACKUPS = 10;

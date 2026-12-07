@@ -45,7 +45,8 @@ const http = createServer((_req, res) => {
   res.writeHead(200, { 'content-type': 'text/plain' });
   res.end('Starlight World host. Connect a game client to /ws\n');
 });
-attachGameSocket(http, { room });
+// The host (a connection from this machine, not through a proxy) can reset the world from the in-game menu. ALLOW_RESET=0 turns that off.
+attachGameSocket(http, { room, ...(process.env.ALLOW_RESET === '0' ? { isHost: () => false } : {}) });
 http.listen(port, host, () => console.log(`Starlight host on ws://${host}:${port}/ws (protocol 2, ${room.maxPlayers} player max)`));
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {

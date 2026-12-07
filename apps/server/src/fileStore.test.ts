@@ -39,3 +39,23 @@ describe('FileStore', () => {
     expect(out.find((o) => o.msg.t === 'welcome')?.msg).toMatchObject({ resumed: true, x: 12.5, y: 14 });
   });
 });
+
+describe('FileStore backup', () => {
+  it('copies players and the world, keeps the newest ten, and can clear the players', async () => {
+    const { existsSync, readdirSync: ls, mkdtempSync: mk } = await import('node:fs');
+    const dir = mk(join(tmpdir(), 'fs-'));
+    const s = new FileStore(dir);
+    expect(s.backup()).toBeNull(); // nothing to copy yet
+    const state = splitState(newVillage(CONTENT, [{ id: 'home', x0: 0, y0: 0, w: 4, h: 4, starter: true }], 1, 0, [])).player;
+    s.savePlayer('secretkey1234', { name: 'Mai', x: 3, y: 4, savedAtMs: 5, state });
+    s.saveWorld(splitState(newVillage(CONTENT, [{ id: 'home', x0: 0, y0: 0, w: 4, h: 4, starter: true }], 1, 0, [])).world);
+    const name = s.backup()!;
+    expect(existsSync(join(dir, 'backups', name, 'world.json'))).toBe(true);
+    expect(ls(join(dir, 'backups', name, 'players'))).toHaveLength(1);
+    for (let i = 0; i < 12; i++) { await new Promise((r) => setTimeout(r, 2)); s.backup(); }
+    expect(ls(join(dir, 'backups'))).toHaveLength(10);
+    s.clearPlayers();
+    expect(s.loadPlayer('secretkey1234')).toBeNull();
+    expect(s.loadWorld()).not.toBeNull();
+  });
+});

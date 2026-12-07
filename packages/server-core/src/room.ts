@@ -14,7 +14,7 @@
  */
 import type { Content } from '@starlight/content/content';
 import { anchorFor, isInReach } from '@starlight/sim/anchors';
-import { COMMAND_KINDS, PROTOCOL_VERSION, parseClientMessage, type ClientMessage, type PlayerView, type Prefs, type ServerMessage } from '@starlight/net-protocol';
+import { COMMAND_KINDS, PROTOCOL_VERSION, RESET_CONFIRM_WORD, RESET_WARNING_MS, parseClientMessage, type ResetScope, type ClientMessage, type PlayerView, type Prefs, type ServerMessage } from '@starlight/net-protocol';
 import { mergeState, splitState, type PlayerState, type WorldState } from '@starlight/sim/stateSplit';
 import { footprint } from '@starlight/sim/building';
 import { act, advance, type NodeSpot, type ParcelSpot, type VillageEvent, type VillageState } from '@starlight/sim/village';
@@ -73,6 +73,8 @@ export interface RoomOptions {
   store?: RoomStore;
   /** Save changed players and the world every this many ticks (default 30). */
   autosaveEveryTicks?: number;
+  /** Warning before a host reset happens, in ms (default RESET_WARNING_MS). */
+  resetWarningMs?: number;
 }
 
 export type Outbound = { to: string; msg: ServerMessage };
@@ -161,7 +163,11 @@ export class Room {
     const p = this.players.get(id);
     if (p) this.save(p);
     this.players.delete(id);
-    if (!this.players.size) this.saveWorld();
+    this.hosts.delete(id);
+    if (!this.players.size) {
+      this.saveWorld();
+      this.reset = null; // nobody left to warn: a reset nobody could have been told about does not happen
+    }
   }
 
   /** Write everyone and the world to the store (call before shutting down). */
@@ -217,6 +223,7 @@ export class Room {
       return [];
     }
     if (msg.t === 'chat') return this.chat(p, msg.text);
+    if (msg.t === 'admin') return this.admin(p, msg);
     if (msg.t === 'move') return this.move(p, msg.seq, msg.x, msg.y);
     return this.command(p, msg.seq, msg.action);
   }
@@ -273,7 +280,7 @@ export class Room {
     }
     const player: Player = { id, name, state, x, y, lastMoveMs: now, lastSent: '', lastPresence: '', key, lastSaved: '', lastCombat: {}, stock: { have: {}, at: now }, prefs: stored?.prefs ?? {} };
     this.players.set(id, player);
-    return [...out, { to: id, msg: { t: 'welcome', v: PROTOCOL_VERSION, playerId: id, tickMs: this.tickMs, x, y, resumed, ...(Object.keys(player.prefs).length ? { prefs: player.prefs } : {}) } }, this.snapshot(player)];
+    return [...out, { to: id, msg: { t: 'welcome', v: PROTOCOL_VERSION, playerId: id, tickMs: this.tickMs, x, y, resumed, ...(Object.keys(player.prefs).length ? { prefs: player.prefs } : {}), ...(this.hosts.has(id) ? { host: true } : {}) } }, this.snapshot(player), ...(this.reset ? [{ to: id, msg: { t: 'reset', phase: 'countdown', scope: this.reset.scope, inMs: Math.max(0, this.reset.at - now), by: this.reset.by } satisfies ServerMessage }] : [])];
   }
 
   private move(p: Player, seq: number, x: number, y: number): Outbound[] {
@@ -298,6 +305,85 @@ export class Room {
   private dropJob(p: Player): void {
     p.job = null;
     if (p.state.work) p.state = { ...p.state, work: null };
+  }
+
+  /** Connections the transport says come from the host machine; only these may reset the room. */
+  private hosts = new Set<string>();
+  markHost(id: string): void {
+    this.hosts.add(id);
+  }
+  private reset: { at: number; scope: ResetScope; by: string } | null = null;
+  /** A reset waiting for its countdown, or null. */
+  get pendingReset(): { at: number; scope: ResetScope; by: string } | null {
+    return this.reset;
+  }
+
+  private admin(p: Player, msg: Extract<ClientMessage, { t: 'admin' }>): Outbound[] {
+    if (!this.hosts.has(p.id)) return [this.err(p.id, 'forbidden', 'Chỉ chủ phòng mới được làm việc này.')];
+    const all = (m: ServerMessage): Outbound[] => [...this.players.keys()].map((to) => ({ to, msg: m }));
+    if (msg.op === 'cancelReset') {
+      if (!this.reset) return [];
+      this.reset = null;
+      return all({ t: 'reset', phase: 'cancelled' });
+    }
+    if (msg.confirm !== RESET_CONFIRM_WORD) return [this.err(p.id, 'bad-message', 'Chưa xác nhận đúng.')];
+    if (this.reset) return [this.err(p.id, 'bad-message', 'Đang chờ đặt lại rồi.')];
+    const inMs = this.opts.resetWarningMs ?? RESET_WARNING_MS;
+    this.reset = { at: this.opts.now() + inMs, scope: msg.scope, by: p.name };
+    return all({ t: 'reset', phase: 'countdown', scope: msg.scope, inMs, by: p.name });
+  }
+
+  /** Back everything up, then wipe the shared world (and every character for scope `all`). With no backup possible the reset is called off: nothing is wiped unprotected. */
+  private performReset(): Outbound[] {
+    const r = this.reset;
+    this.reset = null;
+    if (!r) return [];
+    const players = [...this.players.values()];
+    const fail = (why: string): Outbound[] => [...this.hosts].filter((h) => this.players.has(h)).map((to) => this.err(to, 'internal', why)).concat(players.map((q) => ({ to: q.id, msg: { t: 'reset', phase: 'cancelled' } satisfies ServerMessage })));
+    let backup: string | null = null;
+    try {
+      this.flush();
+      backup = this.opts.store?.backup?.() ?? null;
+    } catch (e) {
+      console.error('reset called off, the backup failed:', e);
+      return fail('Không sao lưu được dữ liệu nên chưa đặt lại. Không có gì bị xoá.');
+    }
+    const seed = splitState(this.opts.newState());
+    this.world = seed.world;
+    this.nodeSpots = new Map((this.opts.nodes ?? []).map((n) => [n.id, n]));
+    this.lastWorldSaved = '';
+    const out: Outbound[] = [];
+    const spawn = this.opts.spawn ?? { x: 12, y: 14 };
+    if (r.scope === 'all') {
+      try {
+        this.opts.store?.clearPlayers?.();
+      } catch (e) {
+        console.error('could not delete the saved players:', e);
+      }
+    }
+    const now = this.opts.now();
+    for (const q of players) {
+      q.job = null;
+      q.lastSent = '';
+      q.lastSaved = '';
+      if (r.scope === 'all') {
+        q.state = splitState(this.opts.newState()).player;
+        q.x = spawn.x;
+        q.y = spawn.y;
+        q.lastMoveMs = now;
+        q.stock = { have: {}, at: now };
+        out.push({ to: q.id, msg: { t: 'correct', seq: 0, x: spawn.x, y: spawn.y } });
+      } else if (q.state.work) {
+        q.state = { ...q.state, work: null };
+      }
+    }
+    this.flush();
+    for (const q of players) {
+      // The folder name is only for the host; other players need not know where the data lives.
+      out.push({ to: q.id, msg: { t: 'reset', phase: 'done', scope: r.scope, ...(backup && this.hosts.has(q.id) ? { backup } : {}) } });
+      out.push(this.snapshot(q));
+    }
+    return out;
   }
 
   private kicked: string[] = [];
@@ -370,8 +456,13 @@ export class Room {
   tick(): Outbound[] {
     this.tickNo++;
     const now = this.opts.now();
-    const dt = now - this.lastTickMs;
     const out: Outbound[] = [];
+    // A reset starts the new world's clock from this moment: the time that passed during the countdown is not played into it.
+    if (this.reset && now >= this.reset.at) {
+      out.push(...this.performReset());
+      this.lastTickMs = now;
+    }
+    const dt = now - this.lastTickMs;
     if (dt > 0) {
       this.lastTickMs = now;
       const { content } = this.opts;
