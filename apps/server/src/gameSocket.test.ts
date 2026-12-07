@@ -14,7 +14,7 @@ const NODES = buildVillage().nodes;
 let http: Server;
 let gs: GameSocket;
 
-async function start(opts: { maxMessagesPerSecond?: number; allowedOrigins?: string[]; tickMs?: number; heartbeatMs?: number } = {}) {
+async function start(opts: { maxMessagesPerSecond?: number; allowedOrigins?: string[]; tickMs?: number; heartbeatMs?: number; isHost?: () => boolean } = {}) {
   const room = new Room({
     content: CONTENT,
     now: () => Date.now(),
@@ -89,6 +89,33 @@ describe('game socket (real WebSocket)', () => {
     const after = await c.next('snapshot');
     expect(after.state.plots[0].tiles[0].soil).toBe('tilled');
     c.ws.close();
+  });
+
+  it('a connection from this machine is the host; one behind a proxy header, or with the check off, is not', async () => {
+    const url = await start();
+    const local = client(`${url}/ws`);
+    await local.open;
+    local.send({ t: 'hello', v: PROTOCOL_VERSION, name: 'Mai' });
+    expect((await local.next('welcome')).host).toBe(true);
+    local.ws.close();
+    await gs.close();
+    await new Promise((r) => http.close(r));
+    const url2 = await start();
+    const proxied = client(`${url2}/ws`, { 'x-forwarded-for': '10.0.0.7' });
+    await proxied.open;
+    proxied.send({ t: 'hello', v: PROTOCOL_VERSION, name: 'Mai' });
+    expect((await proxied.next('welcome')).host).toBeUndefined();
+    proxied.send({ t: 'admin', op: 'reset', scope: 'all', confirm: 'RESET' });
+    expect((await proxied.next('error')).code).toBe('forbidden');
+    proxied.ws.close();
+    await gs.close();
+    await new Promise((r) => http.close(r));
+    const url3 = await start({ isHost: () => false });
+    const off = client(`${url3}/ws`);
+    await off.open;
+    off.send({ t: 'hello', v: PROTOCOL_VERSION, name: 'Mai' });
+    expect((await off.next('welcome')).host).toBeUndefined();
+    off.ws.close();
   });
 
   it('answers garbage with an error and keeps the connection', async () => {

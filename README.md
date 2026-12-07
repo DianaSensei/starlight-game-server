@@ -31,3 +31,14 @@ Updating the rules: `git -C vendor/starlight-world fetch && git -C vendor/starli
 Online milestones M0 to M3 (server side) are done: one or more players per room, movement checks, shared resource nodes, presence, and a 100-bot test. Not done: combat (M4), persistence, accounts, deployment. Load results: see `docs/online/BOT_RESULTS.md` in starlight-world.
 
 License: MIT (see `LICENSE`).
+
+## Resetting the server (host)
+
+The player who opens the game on the same machine as the server is the host (a connection from `127.0.0.1`/`::1` without proxy headers; set `ALLOW_RESET=0` to turn this off). The pause menu then shows "Chủ phòng: đặt lại máy chủ…":
+
+| Scope | Deleted | Kept |
+| --- | --- | --- |
+| `world` | Shared world: resource nodes, market, beacon, built/removed set dressing, game clock | Every character (farm, bag, level, story), player names/keys, settings |
+| `all` | The above, plus every character, online and saved | Settings, the backup |
+
+The host types `RESET`; every player sees a 15 s countdown (the host can cancel); then the server copies `players/` and `world.json` to `DATA_DIR/backups/<timestamp>/` (newest 10 kept) and wipes. If the backup fails nothing is wiped and the host is told. A reset is dropped if the room empties during the countdown. To restore, stop the server and copy a backup folder's contents back into `DATA_DIR`.

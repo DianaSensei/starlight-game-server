@@ -23,6 +23,16 @@ export interface GameSocketOptions {
   presenceMs?: number;
   /** How often to check that connections still answer (ms). A connection that missed one check is dropped at the next. */
   heartbeatMs?: number;
+  /** Which connections count as the host (may reset the room). Default: from this machine, not through a proxy. `() => false` turns it off. */
+  isHost?: (req: IncomingMessage) => boolean;
+}
+
+/** The host is whoever connects from the machine the server runs on. A request that carries proxy headers is never the host: behind a reverse proxy every client would look local. */
+export function isLocalHost(req: IncomingMessage): boolean {
+  const a = req.socket.remoteAddress;
+  if (a !== '127.0.0.1' && a !== '::1' && a !== '::ffff:127.0.0.1') return false;
+  const h = req.headers;
+  return !h['x-forwarded-for'] && !h['forwarded'] && !h['x-real-ip'];
 }
 
 export interface GameSocket {
@@ -51,13 +61,14 @@ export function attachGameSocket(http: Server, opts: GameSocketOptions): GameSoc
     if (url.pathname !== path) return refuse(404, 'Not Found');
     if (allowedOrigins && !allowedOrigins.includes(req.headers.origin ?? '')) return refuse(403, 'Forbidden');
     if (sockets.size >= maxConnections) return refuse(503, 'Service Unavailable');
-    wss.handleUpgrade(req, socket, head, (ws) => onConnection(ws));
+    wss.handleUpgrade(req, socket, head, (ws) => onConnection(ws, (opts.isHost ?? isLocalHost)(req)));
   };
   http.on('upgrade', onUpgrade);
 
-  function onConnection(ws: WebSocket) {
+  function onConnection(ws: WebSocket, host: boolean) {
     const id = randomBytes(8).toString('hex');
     sockets.set(id, ws);
+    if (host) room.markHost(id);
     let windowStart = Date.now();
     let count = 0;
     ws.on('message', (data, isBinary) => {
