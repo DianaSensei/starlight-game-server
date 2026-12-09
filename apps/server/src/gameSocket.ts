@@ -17,8 +17,10 @@ export interface GameSocketOptions {
   allowedOrigins?: string[];
   /** Messages per second one connection may send before it is closed. */
   maxMessagesPerSecond?: number;
-  /** Total simultaneous sockets (joined or not). */
+  /** Total simultaneous sockets (joined or not). Default: twice the room's players, at least 16. */
   maxConnections?: number;
+  /** A socket that has not said hello by then is closed, so idle connections cannot fill the slots (ms, default 10 000). */
+  helloTimeoutMs?: number;
   /** How often positions of other players are sent, in ms (default 100). */
   presenceMs?: number;
   /** How often to check that connections still answer (ms). A connection that missed one check is dropped at the next. */
@@ -27,12 +29,23 @@ export interface GameSocketOptions {
   isHost?: (req: IncomingMessage) => boolean;
 }
 
-/** The host is whoever connects from the machine the server runs on. A request that carries proxy headers is never the host: behind a reverse proxy every client would look local. */
+const isLoopbackName = (h: string) => h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
+
+/** The host is whoever connects from the machine the server runs on. A request that carries proxy headers is never the host: behind a reverse proxy every client would look local.
+ * A browser page from another site can also open a socket to 127.0.0.1, so a request whose `Origin` is not a loopback address is never the host either (no `Origin` means a native client). */
 export function isLocalHost(req: IncomingMessage): boolean {
   const a = req.socket.remoteAddress;
   if (a !== '127.0.0.1' && a !== '::1' && a !== '::ffff:127.0.0.1') return false;
   const h = req.headers;
-  return !h['x-forwarded-for'] && !h['forwarded'] && !h['x-real-ip'];
+  if (h['x-forwarded-for'] || h['forwarded'] || h['x-real-ip']) return false;
+  if (h.origin !== undefined) {
+    try {
+      if (!isLoopbackName(new URL(h.origin).hostname)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 export interface GameSocket {
@@ -41,7 +54,7 @@ export interface GameSocket {
 }
 
 export function attachGameSocket(http: Server, opts: GameSocketOptions): GameSocket {
-  const { room, path = '/ws', allowedOrigins, maxMessagesPerSecond = 30, maxConnections = 64 } = opts;
+  const { room, path = '/ws', allowedOrigins, maxMessagesPerSecond = 30, maxConnections = Math.max(16, room.maxPlayers * 2), helloTimeoutMs = 10_000 } = opts;
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_CHARS * 4 });
   const sockets = new Map<string, WebSocket>();
 
@@ -69,6 +82,11 @@ export function attachGameSocket(http: Server, opts: GameSocketOptions): GameSoc
     const id = randomBytes(8).toString('hex');
     sockets.set(id, ws);
     if (host) room.markHost(id);
+    // Connecting and saying nothing holds a slot; give the client a moment to join, then let go.
+    const helloTimer = setTimeout(() => {
+      if (room.positionOf(id) === null) ws.close(1008, 'no hello');
+    }, helloTimeoutMs);
+    helloTimer.unref();
     let windowStart = Date.now();
     let count = 0;
     ws.on('message', (data, isBinary) => {
@@ -83,6 +101,7 @@ export function attachGameSocket(http: Server, opts: GameSocketOptions): GameSoc
       for (const k of room.takeKicked()) sockets.get(k)?.close(1008, 'too many requests');
     });
     ws.on('close', () => {
+      clearTimeout(helloTimer);
       sockets.delete(id);
       room.leave(id);
     });

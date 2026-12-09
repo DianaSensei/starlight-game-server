@@ -25,6 +25,12 @@ import { available, takeOne, type Stock } from './spawnStock';
 export const MAX_MOVE_SPEED = 5.4;
 /** Slack for network jitter and timer granularity, in tiles. */
 const MOVE_SLACK = 1.5;
+/** The most time a move may be credited with since the last accepted one, in ms. Without a cap a player who stays silent for a minute could jump 300 tiles. */
+export const MAX_MOVE_WINDOW_MS = 3000;
+/** A jump longer than this (tiles) is checked tile by tile along the way, so a wall cannot be skipped. Normal steps (5 a second) are shorter and only the end tile is checked. */
+export const PATH_CHECK_FROM = 3;
+/** Distance between the tiles sampled along a long jump, in tiles. */
+const PATH_STEP = 0.5;
 /** How close to a node a player must be to gather from it, in tiles. */
 export const GATHER_RANGE = 2.5;
 /** Fewest ms between two claims of the same combat result from one player (a kill, a hit taken, a chest). */
@@ -285,10 +291,11 @@ export class Room {
 
   private move(p: Player, seq: number, x: number, y: number): Outbound[] {
     const now = this.opts.now();
-    const dt = Math.max(0, now - p.lastMoveMs) / 1000;
+    const dt = Math.min(Math.max(0, now - p.lastMoveMs), MAX_MOVE_WINDOW_MS) / 1000;
     const reach = MAX_MOVE_SPEED * dt + MOVE_SLACK;
     const walk = this.opts.walkable;
-    if (Math.hypot(x - p.x, y - p.y) > reach || (walk && !walk(Math.round(x), Math.round(y)))) {
+    const dist = Math.hypot(x - p.x, y - p.y);
+    if (dist > reach || (walk && (!walk(Math.round(x), Math.round(y)) || (dist > PATH_CHECK_FROM && !pathWalkable(walk, p.x, p.y, x, y))))) {
       return [{ to: p.id, msg: { t: 'correct', seq, x: p.x, y: p.y } }];
     }
     p.x = x;
@@ -581,3 +588,13 @@ export class Room {
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** True when every tile sampled along the straight line from (x0,y0) to (x1,y1) is walkable. */
+function pathWalkable(walk: (tx: number, ty: number) => boolean, x0: number, y0: number, x1: number, y1: number): boolean {
+  const steps = Math.ceil(Math.hypot(x1 - x0, y1 - y0) / PATH_STEP);
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    if (!walk(Math.round(x0 + (x1 - x0) * t), Math.round(y0 + (y1 - y0) * t))) return false;
+  }
+  return true;
+}
