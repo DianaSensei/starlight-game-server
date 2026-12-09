@@ -3,7 +3,7 @@ import { CONTENT } from '@starlight/content/content';
 import { PROTOCOL_VERSION, type ServerMessage } from '@starlight/net-protocol';
 import { act, advance, newVillage, type Action } from '@starlight/sim/village';
 import { buildVillage } from '@starlight/sim/world/world';
-import { CHAT_BURST, CHAT_MIN_GAP_MS, MemoryStore, Room, STRIKES_TO_KICK, WORK_MIN_GAP_MS, type Outbound } from './index';
+import { CHAT_BURST, CHAT_MIN_GAP_MS, MAX_MOVE_WINDOW_MS, MemoryStore, Room, STRIKES_TO_KICK, WORK_MIN_GAP_MS, type Outbound } from './index';
 
 const NODES = buildVillage().nodes;
 const PARCELS = [{ id: 'home', x0: 0, y0: 0, w: 4, h: 4, starter: true }];
@@ -370,8 +370,29 @@ describe('Room with several players', () => {
     clock.t = 1000;
     expect(of(send('a', { t: 'move', seq: 2, x: 40, y: 10 }), 'correct')[0]).toMatchObject({ seq: 2, x: 10, y: 10 }); // teleport
     clock.t = 2000;
-    expect(send('a', { t: 'move', seq: 3, x: 14, y: 10 })).toHaveLength(0); // 4 tiles in 2 s, allowed
-    expect(room.positionOf('a')).toEqual({ x: 14, y: 10 });
+    expect(send('a', { t: 'move', seq: 3, x: 10, y: 14 })).toHaveLength(0); // 4 tiles in 2 s along open ground, allowed
+    expect(room.positionOf('a')).toEqual({ x: 10, y: 14 });
+  });
+
+  it('a long silence does not buy a teleport', () => {
+    const { clock, send, hello, of, room } = setup(1, { spawn: { x: 10, y: 10 } });
+    hello('a');
+    clock.t = 60_000; // a minute without a single move
+    expect(of(send('a', { t: 'move', seq: 1, x: 100, y: 10 }), 'correct')[0]).toMatchObject({ x: 10, y: 10 });
+    expect(room.positionOf('a')).toEqual({ x: 10, y: 10 });
+    // What the speed limit allows for the capped window still goes through.
+    expect(send('a', { t: 'move', seq: 2, x: 10 + 5.4 * MAX_MOVE_WINDOW_MS / 1000, y: 10 })).toHaveLength(0);
+  });
+
+  it('a jump cannot skip over a wall, but a normal step along it is fine', () => {
+    const { clock, send, hello, of, room } = setup(1, { spawn: { x: 10, y: 10 }, walkable: (x) => x !== 13 });
+    hello('a');
+    clock.t = 3000;
+    expect(of(send('a', { t: 'move', seq: 1, x: 16, y: 10 }), 'correct')).toHaveLength(1); // 6 tiles, wall at x = 13 in between
+    expect(send('a', { t: 'move', seq: 2, x: 12, y: 10 })).toHaveLength(0);
+    clock.t = 3200;
+    expect(send('a', { t: 'move', seq: 3, x: 12.4, y: 10 })).toHaveLength(0);
+    expect(room.positionOf('a')).toEqual({ x: 12.4, y: 10 });
   });
 
   it('players see each other nearby, not far away, and only when it changes', () => {

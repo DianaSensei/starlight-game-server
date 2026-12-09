@@ -14,7 +14,7 @@ const NODES = buildVillage().nodes;
 let http: Server;
 let gs: GameSocket;
 
-async function start(opts: { maxMessagesPerSecond?: number; allowedOrigins?: string[]; tickMs?: number; heartbeatMs?: number; isHost?: () => boolean } = {}) {
+async function start(opts: { maxMessagesPerSecond?: number; allowedOrigins?: string[]; tickMs?: number; heartbeatMs?: number; helloTimeoutMs?: number; isHost?: () => boolean } = {}) {
   const room = new Room({
     content: CONTENT,
     now: () => Date.now(),
@@ -177,5 +177,34 @@ describe('game socket (real WebSocket)', () => {
     const later = await c.next('snapshot');
     expect(later.state.gameMs).toBeGreaterThan(first.state.gameMs);
     c.ws.close();
+  });
+
+  it('a page from another site is not the host even when it connects over loopback', async () => {
+    const url = await start();
+    const evil = client(`${url}/ws`, { origin: 'https://evil.example' });
+    await evil.open;
+    evil.send({ t: 'hello', v: PROTOCOL_VERSION, name: 'Mallory' });
+    expect((await evil.next('welcome')).host).toBeUndefined();
+    evil.send({ t: 'admin', op: 'reset', scope: 'all', confirm: 'RESET' });
+    expect((await evil.next('error')).code).toBe('forbidden');
+    evil.ws.close();
+    await gs.close();
+    await new Promise((r) => http.close(r));
+    const url2 = await start();
+    const page = client(`${url2}/ws`, { origin: 'http://localhost:5173' });
+    await page.open;
+    page.send({ t: 'hello', v: PROTOCOL_VERSION, name: 'Mai' });
+    expect((await page.next('welcome')).host).toBe(true);
+    page.ws.close();
+  });
+
+  it('closes a connection that never says hello, and frees its slot', async () => {
+    const url = await start({ helloTimeoutMs: 60 });
+    const idle = client(`${url}/ws`);
+    await idle.open;
+    expect(gs.connections).toBe(1);
+    expect(await idle.closed).toBe(1008);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(gs.connections).toBe(0);
   });
 });

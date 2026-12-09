@@ -24,6 +24,21 @@ npm test
 PORT=8788 npm run host       # ws://127.0.0.1:8788/ws
 ```
 
+Settings (environment variables, checked at start; a bad value stops the server with a message):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PORT` | `8788` | Listening port. |
+| `HOST` | `127.0.0.1` | Bind address. Anything beyond loopback needs `ALLOWED_ORIGINS`. |
+| `ALLOWED_ORIGINS` | any (loopback only) | Comma-separated web origins allowed to connect, e.g. `http://192.168.1.20:5173`. `*` accepts any page on purpose. |
+| `MAX_PLAYERS` | `8` | Players in the room (1 to 5000). Open sockets are capped at twice this (at least 16); a socket that sends no `hello` within 10 s is closed. |
+| `ALLOW_RESET` | on | `0` turns the host reset off. |
+| `DATA_DIR` | `./data` | Saves and backups. |
+
+The host (who may reset the room) is a connection from this machine, not through a proxy, and whose `Origin` is absent or a loopback address: a web page from another site cannot become the host.
+
+Movement is checked against speed (credited at most 3 s since the last accepted move) and terrain; a jump longer than 3 tiles is also checked tile by tile so it cannot cross a wall.
+
 Updating the rules: `git -C vendor/starlight-world fetch && git -C vendor/starlight-world checkout <commit>`, run the tests, commit the new pointer. Large GLB models in the submodule are Git LFS pointers; the server does not need them, so clone with `GIT_LFS_SKIP_SMUDGE=1` to skip the download.
 
 ## Status

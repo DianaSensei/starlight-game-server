@@ -2,11 +2,12 @@
  * `npm run host`: a one-room game server for LAN play (online M5 adds the web
  * client, room codes and QR). For now it is the protocol endpoint only.
  *
- *   PORT=8788 HOST=0.0.0.0 npm run host
+ *   PORT=8788 HOST=0.0.0.0 ALLOWED_ORIGINS=http://192.168.1.20:5173 npm run host
  *
  * Players and the world are saved under DATA_DIR (default ./data) and come back after a restart.
  * Listens on loopback unless HOST says otherwise, so it is never opened to the
- * network by accident.
+ * network by accident. A HOST beyond loopback must come with ALLOWED_ORIGINS
+ * (or ALLOWED_ORIGINS=* to accept any page on purpose).
  */
 import { createServer } from 'node:http';
 import { CONTENT } from '@starlight/content/content';
@@ -16,16 +17,23 @@ import { buildVillage, walkable } from '@starlight/sim/world/world';
 import { pickNodeSpot } from '@starlight/sim/world/nodeSpots';
 import { attachGameSocket } from './gameSocket';
 import { FileStore } from './fileStore';
+import { readConfig } from './config';
 
-const port = Number(process.env.PORT ?? 8788);
-const host = process.env.HOST ?? '127.0.0.1';
+let cfg;
+try {
+  cfg = readConfig(process.env);
+} catch (e) {
+  console.error('Starlight host: ' + (e as Error).message);
+  process.exit(1);
+}
+const { port, host } = cfg;
 const world = buildVillage();
 
 const room = new Room({
   content: CONTENT,
   now: () => Date.now(),
   newState: () => newVillage(CONTENT, world.parcels, Date.now() % 1_000_000, Date.now(), world.nodes),
-  maxPlayers: Number(process.env.MAX_PLAYERS ?? 8),
+  maxPlayers: cfg.maxPlayers,
   nodes: world.nodes,
   walkable: (x, y) => walkable(world, x, y),
   spawn: world.spawn,
@@ -38,7 +46,7 @@ const room = new Room({
     }
     return null;
   },
-  store: new FileStore(process.env.DATA_DIR ?? './data'),
+  store: new FileStore(cfg.dataDir),
 });
 
 const http = createServer((_req, res) => {
@@ -46,7 +54,7 @@ const http = createServer((_req, res) => {
   res.end('Starlight World host. Connect a game client to /ws\n');
 });
 // The host (a connection from this machine, not through a proxy) can reset the world from the in-game menu. ALLOW_RESET=0 turns that off.
-attachGameSocket(http, { room, ...(process.env.ALLOW_RESET === '0' ? { isHost: () => false } : {}) });
+attachGameSocket(http, { room, ...(cfg.allowedOrigins ? { allowedOrigins: cfg.allowedOrigins } : {}), ...(cfg.allowReset ? {} : { isHost: () => false }) });
 http.listen(port, host, () => console.log(`Starlight host on ws://${host}:${port}/ws (protocol 2, ${room.maxPlayers} player max)`));
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
