@@ -67,9 +67,9 @@ describe('several players selling to the same market', () => {
     const base = newVillage(CONTENT, PARCELS, 11, 0, NODES);
     const ids = Array.from({ length: N }, (_, i) => `p${i}`);
     // The saves carry world keys on purpose (as an old save might): the room must take only the player's part.
-    for (const id of ids) store.savePlayer(`resumekey-${id}`, { name: id, x: mx, y: my, savedAtMs: 0, state: { ...base, items: { [ITEM]: PER }, gold: 0 } as never });
+    for (const id of ids) store.savePlayer(`resumekey-${id}`.padEnd(32, '0'), { name: id, x: mx, y: my, savedAtMs: 0, state: { ...base, items: { [ITEM]: PER }, gold: 0 } as never });
     const room = new Room({ content: CONTENT, newState: () => newVillage(CONTENT, PARCELS, 11, 0, NODES), now: () => clock.t, maxPlayers: N, nodes: NODES, spawn: { x: mx, y: my }, store });
-    for (const id of ids) room.receive(id, JSON.stringify({ t: 'hello', v: PROTOCOL_VERSION, name: id, resume: `resumekey-${id}` }));
+    for (const id of ids) room.receive(id, JSON.stringify({ t: 'hello', v: PROTOCOL_VERSION, name: id, resume: `resumekey-${id}`.padEnd(32, '0') }));
     // The same sales, one after another, on a plain state: what the market should end up as.
     let ref: VillageState = { ...newVillage(CONTENT, PARCELS, 11, 0, NODES), items: { [ITEM]: N * PER }, gold: 0 };
     let refGold = 0;
