@@ -191,9 +191,9 @@ describe('Room with several players', () => {
     const parcels = [{ id: 'p', x0: free.x, y0: free.y, w: 2, h: 2 }];
     const store = new MemoryStore();
     const state = fresh();
-    store.savePlayer('secretkey1', { name: 'Farmer', x: tree.x, y: tree.y, savedAtMs: 0, state: { ...state, structures: [{ id: 'struct:1', kind, x: free.x + 5, y: free.y + 5 }] } as never });
+    store.savePlayer('secretkey10000000000000000000000', { name: 'Farmer', x: tree.x, y: tree.y, savedAtMs: 0, state: { ...state, structures: [{ id: 'struct:1', kind, x: free.x + 5, y: free.y + 5 }] } as never });
     const { room, clock, send, hello, of, gather } = setup(1, { ...at, store, parcels, placeNode: () => answer });
-    send('c1', { t: 'hello', v: PROTOCOL_VERSION, name: 'Farmer', resume: 'secretkey1' });
+    send('c1', { t: 'hello', v: PROTOCOL_VERSION, name: 'Farmer', resume: 'secretkey10000000000000000000000' });
     let seq = 0;
     while (!room.stateOf('c1')!.nodes[tree.id]?.gone) {
       clock.t += 300;
@@ -430,7 +430,7 @@ describe('Room with several players', () => {
     const rig = (maxPlayers = 2) => {
       const store = new MemoryStore();
       const s = setup(maxPlayers, { store });
-      const hi = (id: string, key = 'secretkey1234') => s.send(id, { t: 'hello', v: PROTOCOL_VERSION, name: 'Mai', resume: key });
+      const hi = (id: string, key = 'secretkey00000000000000000000000') => s.send(id, { t: 'hello', v: PROTOCOL_VERSION, name: 'Mai', resume: key });
       return { ...s, store, hi };
     };
 
@@ -442,7 +442,7 @@ describe('Room with several players', () => {
       room.leave('c1');
       const out = hi('c2');
       expect(of(out, 'welcome')[0]).toMatchObject({ resumed: true, x: 12.5, y: 14 });
-      expect(of(hi('c3', 'otherkey123456'), 'welcome')[0].resumed).toBeFalsy();
+      expect(of(hi('c3', 'otherkey000000000000000000000000'), 'welcome')[0].resumed).toBeFalsy();
     });
 
     it('keeps the player settings with the character and hands them back on return', () => {
@@ -451,7 +451,7 @@ describe('Room with several players', () => {
       send('c1', { t: 'prefs', prefs: { 'starlight-world:hud:goals': '{"x":3,"y":4}' } });
       room.leave('c1');
       expect(of(hi('c2'), 'welcome')[0].prefs).toEqual({ 'starlight-world:hud:goals': '{"x":3,"y":4}' });
-      expect(of(hi('c3', 'otherkey123456'), 'welcome')[0].prefs).toBeUndefined();
+      expect(of(hi('c3', 'otherkey000000000000000000000000'), 'welcome')[0].prefs).toBeUndefined();
     });
 
     it('the same key joining twice takes over from the old connection', () => {
@@ -467,7 +467,7 @@ describe('Room with several players', () => {
       hi('c1');
       room.flush();
       expect(store.world).not.toBeNull();
-      expect(store.players.get('secretkey1234')).toBeTruthy();
+      expect(store.players.get('secretkey00000000000000000000000')).toBeTruthy();
     });
   });
 
