@@ -19,7 +19,7 @@ import { dayMs } from '@starlight/sim/clock';
 import { applyWaitScales, DEFAULT_TUNING, isTuned, type Tuning } from '@starlight/sim/tuning';
 import { mergeState, splitState, type PlayerState, type WorldState } from '@starlight/sim/stateSplit';
 import { footprint } from '@starlight/sim/building';
-import { act, advance, type NodeSpot, type ParcelSpot, type VillageEvent, type VillageState } from '@starlight/sim/village';
+import { act, advance, placePlots, type NodeSpot, type ParcelSpot, type VillageEvent, type VillageState } from '@starlight/sim/village';
 import type { RoomStore } from './store';
 import { available, takeOne, type Stock } from './spawnStock';
 
@@ -282,6 +282,8 @@ export class Room {
       } catch {
         state = stored.state;
       }
+      // A plot the map has moved since the save stands at its new spot, crops and all.
+      state = { ...state, plots: placePlots(state.plots, fresh.plots) };
       x = stored.x;
       y = stored.y;
       resumed = true;
