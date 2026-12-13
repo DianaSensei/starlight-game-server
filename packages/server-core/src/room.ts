@@ -71,6 +71,8 @@ export interface RoomOptions {
   nodes?: NodeSpot[];
   /** Terrain check for moves (tile coordinates). Default: everything walkable. */
   walkable?: (tx: number, ty: number) => boolean;
+  /** A terrain check that follows one player's village (gates, bridges, pens, felled trees). Made once per player; wins over `walkable`. */
+  mapFor?: () => (state: VillageState) => (tx: number, ty: number) => boolean;
   /** Where a node that is due back (`place: true`) comes back: the server places it, clients never do. Null when there is no free spot yet. */
   placeNode?: (state: VillageState, id: string, occupied: ReadonlySet<string>) => { x: number; y: number } | null;
   /** Every land parcel on the map: a node never comes back on one, whoever rents it (also players who are not online). */
@@ -87,8 +89,13 @@ export interface RoomOptions {
 
 export type Outbound = { to: string; msg: ServerMessage };
 
+/** How far a hero steps to get out of something built over them (matches `escapeSpot` in the game). */
+const ESCAPE_REACH = 8;
+
 interface Player {
   id: string;
+  /** This player's own map, see `RoomOptions.mapFor`. */
+  map?: ReturnType<NonNullable<RoomOptions['mapFor']>>;
   name: string;
   state: PlayerState;
   x: number;
@@ -233,6 +240,10 @@ export class Room {
     if (msg.t === 'chat') return this.chat(p, msg.text);
     if (msg.t === 'admin') return this.admin(p, msg);
     if (msg.t === 'move') return this.move(p, msg.seq, msg.x, msg.y);
+    if (msg.t === 'unstuck') {
+      this.sendHome(p);
+      return [];
+    }
     return this.command(p, msg.seq, msg.action);
   }
 
@@ -290,7 +301,7 @@ export class Room {
       y = stored.y;
       resumed = true;
     }
-    const player: Player = { id, name, state, x, y, lastMoveMs: now, lastSent: '', lastPresence: '', key, lastSaved: '', lastCombat: {}, stock: { have: {}, at: now }, prefs: stored?.prefs ?? {} };
+    const player: Player = { id, name, state, x, y, map: this.opts.mapFor?.(), lastMoveMs: now, lastSent: '', lastPresence: '', key, lastSaved: '', lastCombat: {}, stock: { have: {}, at: now }, prefs: stored?.prefs ?? {} };
     this.players.set(id, player);
     return [...out, { to: id, msg: { t: 'welcome', v: PROTOCOL_VERSION, playerId: id, tickMs: this.tickMs, x, y, resumed, ...(Object.keys(player.prefs).length ? { prefs: player.prefs } : {}), ...(this.hosts.has(id) ? { host: true } : {}), ...(isTuned(this.tuning) ? { tuning: this.tuning } : {}) } }, this.snapshot(player), ...(this.reset ? [{ to: id, msg: { t: 'reset', phase: 'countdown', scope: this.reset.scope, inMs: Math.max(0, this.reset.at - now), by: this.reset.by } satisfies ServerMessage }] : [])];
   }
@@ -298,10 +309,12 @@ export class Room {
   private move(p: Player, seq: number, x: number, y: number): Outbound[] {
     const now = this.opts.now();
     const dt = Math.min(Math.max(0, now - p.lastMoveMs), MAX_MOVE_WINDOW_MS) / 1000;
-    const reach = MAX_MOVE_SPEED * dt + MOVE_SLACK;
-    const walk = this.opts.walkable;
+    const walk = p.map ? p.map(mergeState(this.world, p.state)) : this.opts.walkable;
+    // Something solid stands where the server has them (built over, a tree grown back): the client steps out of it at once.
+    const buried = !!walk && !walk(Math.round(p.x), Math.round(p.y));
+    const reach = MAX_MOVE_SPEED * dt + MOVE_SLACK + (buried ? ESCAPE_REACH : 0);
     const dist = Math.hypot(x - p.x, y - p.y);
-    if (dist > reach || (walk && (!walk(Math.round(x), Math.round(y)) || (dist > PATH_CHECK_FROM && !pathWalkable(walk, p.x, p.y, x, y))))) {
+    if (dist > reach || (walk && (!walk(Math.round(x), Math.round(y)) || (!buried && dist > PATH_CHECK_FROM && !pathWalkable(walk, p.x, p.y, x, y))))) {
       return [{ to: p.id, msg: { t: 'correct', seq, x: p.x, y: p.y } }];
     }
     p.x = x;
@@ -313,6 +326,15 @@ export class Room {
       if (!spot || Math.hypot(spot.x - x, spot.y - y) > GATHER_RANGE + 1) this.dropJob(p);
     }
     return [];
+  }
+
+  /** Back to the village spawn (asked for with "unstuck", or carried there after fainting). */
+  private sendHome(p: Player): void {
+    const spawn = this.opts.spawn ?? { x: 12, y: 14 };
+    p.x = spawn.x;
+    p.y = spawn.y;
+    p.lastMoveMs = this.opts.now();
+    this.dropJob(p);
   }
 
   private dropJob(p: Player): void {
@@ -394,6 +416,8 @@ export class Room {
     const now = this.opts.now();
     for (const q of players) {
       q.job = null;
+      // A filled pond does not un-fill itself on an old map: start the map again with the world.
+      q.map = this.opts.mapFor?.();
       q.lastSent = '';
       q.lastSaved = '';
       if (r.scope === 'all') {
@@ -474,6 +498,7 @@ export class Room {
     if (SHARED_KINDS.has(action.kind)) this.worldDirty = true;
     if (action.kind === 'defeat') takeOne(p.stock, action.monster, this.opts.content, this.opts.now());
     this.store(p, r.state);
+    if (r.events.some((e) => e.type === 'fainted')) this.sendHome(p);
     return [{ to: p.id, msg: { t: 'result', seq, ok: true, events: r.events } }, this.snapshot(p)];
   }
 
@@ -486,6 +511,7 @@ export class Room {
     for (const p of players) {
       const r = advance(mergeState(w0, p.state), ms, content);
       p.state = splitState(r.state).player;
+      if (r.events.some((e) => e.type === 'fainted')) this.sendHome(p);
       if (r.events.length) out.push({ to: p.id, msg: { t: 'events', tick: this.tickNo, events: r.events } });
     }
     this.world = splitState(advance(mergeState(w0, this.template), ms, content).state).world;
