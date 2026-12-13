@@ -15,6 +15,8 @@
 import type { Content } from '@starlight/content/content';
 import { anchorFor, isInReach } from '@starlight/sim/anchors';
 import { COMMAND_KINDS, PROTOCOL_VERSION, RESET_CONFIRM_WORD, RESET_WARNING_MS, parseClientMessage, type ResetScope, type ClientMessage, type PlayerView, type Prefs, type ServerMessage } from '@starlight/net-protocol';
+import { dayMs } from '@starlight/sim/clock';
+import { applyWaitScales, DEFAULT_TUNING, isTuned, type Tuning } from '@starlight/sim/tuning';
 import { mergeState, splitState, type PlayerState, type WorldState } from '@starlight/sim/stateSplit';
 import { footprint } from '@starlight/sim/building';
 import { act, advance, type NodeSpot, type ParcelSpot, type VillageEvent, type VillageState } from '@starlight/sim/village';
@@ -286,7 +288,7 @@ export class Room {
     }
     const player: Player = { id, name, state, x, y, lastMoveMs: now, lastSent: '', lastPresence: '', key, lastSaved: '', lastCombat: {}, stock: { have: {}, at: now }, prefs: stored?.prefs ?? {} };
     this.players.set(id, player);
-    return [...out, { to: id, msg: { t: 'welcome', v: PROTOCOL_VERSION, playerId: id, tickMs: this.tickMs, x, y, resumed, ...(Object.keys(player.prefs).length ? { prefs: player.prefs } : {}), ...(this.hosts.has(id) ? { host: true } : {}) } }, this.snapshot(player), ...(this.reset ? [{ to: id, msg: { t: 'reset', phase: 'countdown', scope: this.reset.scope, inMs: Math.max(0, this.reset.at - now), by: this.reset.by } satisfies ServerMessage }] : [])];
+    return [...out, { to: id, msg: { t: 'welcome', v: PROTOCOL_VERSION, playerId: id, tickMs: this.tickMs, x, y, resumed, ...(Object.keys(player.prefs).length ? { prefs: player.prefs } : {}), ...(this.hosts.has(id) ? { host: true } : {}), ...(isTuned(this.tuning) ? { tuning: this.tuning } : {}) } }, this.snapshot(player), ...(this.reset ? [{ to: id, msg: { t: 'reset', phase: 'countdown', scope: this.reset.scope, inMs: Math.max(0, this.reset.at - now), by: this.reset.by } satisfies ServerMessage }] : [])];
   }
 
   private move(p: Player, seq: number, x: number, y: number): Outbound[] {
@@ -320,6 +322,8 @@ export class Room {
     this.hosts.add(id);
   }
   private reset: { at: number; scope: ResetScope; by: string } | null = null;
+  /** Playtest speeds set by the host; kept in memory, so a restart is back to normal. */
+  private tuning: Tuning = DEFAULT_TUNING;
   /** A reset waiting for its countdown, or null. */
   get pendingReset(): { at: number; scope: ResetScope; by: string } | null {
     return this.reset;
@@ -328,6 +332,21 @@ export class Room {
   private admin(p: Player, msg: Extract<ClientMessage, { t: 'admin' }>): Outbound[] {
     if (!this.hosts.has(p.id)) return [this.err(p.id, 'forbidden', 'Chỉ chủ phòng mới được làm việc này.')];
     const all = (m: ServerMessage): Outbound[] => [...this.players.keys()].map((to) => ({ to, msg: m }));
+    if (msg.op === 'tuning') {
+      this.tuning = msg.tuning;
+      // Shortened waits are content values: the same ones every client now applies.
+      applyWaitScales(this.opts.content, msg.tuning);
+      return all({ t: 'tuning', tuning: msg.tuning });
+    }
+    if (msg.op === 'skip') {
+      const out = this.pass((dayMs(this.opts.content.rules) / 24) * msg.hours);
+      this.worldDirty = true;
+      for (const q of this.players.values()) {
+        const snap = this.snapshot(q, true);
+        if (snap) out.push(snap);
+      }
+      return out;
+    }
     if (msg.op === 'cancelReset') {
       if (!this.reset) return [];
       this.reset = null;
@@ -454,6 +473,23 @@ export class Room {
     return [{ to: p.id, msg: { t: 'result', seq, ok: true, events: r.events } }, this.snapshot(p)];
   }
 
+  /** Let `ms` of game-driving time go by for the world and everyone in the room. */
+  private pass(ms: number): Outbound[] {
+    const out: Outbound[] = [];
+    const { content } = this.opts;
+    const w0 = this.world;
+    const players = [...this.players.values()];
+    for (const p of players) {
+      const r = advance(mergeState(w0, p.state), ms, content);
+      p.state = splitState(r.state).player;
+      if (r.events.length) out.push({ to: p.id, msg: { t: 'events', tick: this.tickNo, events: r.events } });
+    }
+    this.world = splitState(advance(mergeState(w0, this.template), ms, content).state).world;
+    const back = this.placeDueNodes();
+    if (back.length) for (const p of players) out.push({ to: p.id, msg: { t: 'events', tick: this.tickNo, events: back } });
+    return out;
+  }
+
   /**
    * Advance time for the world and every player to `now`. Every player is
    * stepped from the same world snapshot; the world itself is stepped once,
@@ -472,17 +508,7 @@ export class Room {
     const dt = now - this.lastTickMs;
     if (dt > 0) {
       this.lastTickMs = now;
-      const { content } = this.opts;
-      const w0 = this.world;
-      const players = [...this.players.values()];
-      for (const p of players) {
-        const r = advance(mergeState(w0, p.state), dt, content);
-        p.state = splitState(r.state).player;
-        if (r.events.length) out.push({ to: p.id, msg: { t: 'events', tick: this.tickNo, events: r.events } });
-      }
-      this.world = splitState(advance(mergeState(w0, this.template), dt, content).state).world;
-      const back = this.placeDueNodes();
-      if (back.length) for (const p of players) out.push({ to: p.id, msg: { t: 'events', tick: this.tickNo, events: back } });
+      out.push(...this.pass(dt * this.tuning.timeScale));
     }
     if (this.opts.store && this.tickNo % (this.opts.autosaveEveryTicks ?? 30) === 0) {
       for (const p of this.players.values()) this.save(p);
