@@ -276,9 +276,11 @@ export class Room {
     const stored = loaded ? { ...loaded, state: splitState(loaded.state as unknown as VillageState).player } : null;
     if (stored && mergeState(this.world, stored.state).v === mergeState(this.world, fresh).v) {
       // Catch the player up on the time they were away, the way offline progress works.
-      const away = Math.min(Math.max(0, now - stored.savedAtMs), 7 * 24 * 3600_000);
+      // Same rules as the offline game: capped, and counted as rest. The clock starts that far back, so it ends at the world's own
+      // time: seasons (and rent) are never played into the future.
+      const away = Math.min(Math.max(0, now - stored.savedAtMs), this.opts.content.rules.time.offlineCapHours * 3600_000, this.world.gameMs);
       try {
-        state = away > 0 ? splitState(advance(mergeState(this.world, stored.state), away, this.opts.content).state).player : stored.state;
+        state = away > 0 ? splitState(advance({ ...mergeState(this.world, stored.state), gameMs: this.world.gameMs - away }, away, this.opts.content, { away: true }).state).player : stored.state;
       } catch {
         state = stored.state;
       }
