@@ -13,7 +13,8 @@ import { createServer } from 'node:http';
 import { CONTENT } from '@starlight/content/content';
 import { Room } from '@starlight/server-core';
 import { newVillage } from '@starlight/sim/village';
-import { buildVillage, walkable } from '@starlight/sim/world/world';
+import { walkMap } from '@starlight/sim/world/building';
+import { buildVillage } from '@starlight/sim/world/world';
 import { pickNodeSpot } from '@starlight/sim/world/nodeSpots';
 import { attachGameSocket } from './gameSocket';
 import { FileStore } from './fileStore';
@@ -35,7 +36,7 @@ const room = new Room({
   newState: () => newVillage(CONTENT, world.parcels, Date.now() % 1_000_000, Date.now(), world.nodes),
   maxPlayers: cfg.maxPlayers,
   nodes: world.nodes,
-  walkable: (x, y) => walkable(world, x, y),
+  mapFor: walkMap,
   spawn: world.spawn,
   parcels: world.parcels,
   placeNode: (state, id, occupied) => {

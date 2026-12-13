@@ -384,6 +384,27 @@ describe('Room with several players', () => {
     expect(send('a', { t: 'move', seq: 2, x: 10 + 5.4 * MAX_MOVE_WINDOW_MS / 1000, y: 10 })).toHaveLength(0);
   });
 
+  it('"unstuck" puts a player back at the spawn, and the next step from there is accepted', () => {
+    const { clock, send, hello, of, room } = setup(1, { spawn: { x: 10, y: 10 } });
+    hello('a');
+    clock.t = 3000;
+    send('a', { t: 'move', seq: 1, x: 24, y: 10 });
+    expect(send('a', { t: 'unstuck' })).toHaveLength(0);
+    expect(room.positionOf('a')).toEqual({ x: 10, y: 10 });
+    clock.t += 100;
+    expect(of(send('a', { t: 'move', seq: 2, x: 10.4, y: 10 }), 'correct')).toHaveLength(0);
+  });
+
+  it('follows each player\'s own map, and lets them step out of what was built over them', () => {
+    let wall = -1;
+    const { clock, send, hello, of, room } = setup(1, { spawn: { x: 10, y: 10 }, mapFor: () => () => (x) => x !== wall });
+    hello('a');
+    clock.t = 100;
+    wall = 10; // the tile they stand on is now solid
+    expect(of(send('a', { t: 'move', seq: 1, x: 13, y: 10 }), 'correct')).toHaveLength(0);
+    expect(room.positionOf('a')).toEqual({ x: 13, y: 10 });
+  });
+
   it('a jump cannot skip over a wall, but a normal step along it is fine', () => {
     const { clock, send, hello, of, room } = setup(1, { spawn: { x: 10, y: 10 }, walkable: (x) => x !== 13 });
     hello('a');
