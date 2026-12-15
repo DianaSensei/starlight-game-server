@@ -21,7 +21,7 @@ import { mergeState, splitState, type PlayerState, type WorldState } from '@star
 import { footprint } from '@starlight/sim/building';
 import { act, advance, placePlots, type NodeSpot, type ParcelSpot, type VillageEvent, type VillageState } from '@starlight/sim/village';
 import type { RoomStore } from './store';
-import { available, takeOne, type Stock } from './spawnStock';
+import { available, chestsAvailable, takeChest, takeOne, type ChestStock, type Stock } from './spawnStock';
 import { InterestGrid, presenceDeltaFor, presenceListFor, PresenceView, VIEW_LEAVE_RADIUS, type Member } from './presence';
 import { joinParts, partsOf, StateStream, type Part } from './stateStream';
 
@@ -147,6 +147,8 @@ interface Player extends Member {
   job?: { node: string; startedAt: number; durMs: number } | null;
   /** Monsters the world could have spawned for this player, see spawnStock. */
   stock: Stock;
+  /** Chests the wilds could have offered this player, see spawnStock. */
+  chests: ChestStock;
   /** The player's own settings (HUD places, zoom), kept with the character. */
   prefs: Prefs;
   /** When this player's recent chat lines were accepted (ms), for the chat pace limit. */
@@ -338,7 +340,7 @@ export class Room {
       y = stored.y;
       resumed = true;
     }
-    const player: Player = { id, name, state, x, y, map: this.opts.mapFor?.(), lastMoveMs: now, view: new PresenceView(delta), stream: new StateStream(delta), key, lastSaved: '', lastCombat: {}, stock: { have: {}, at: now }, prefs: stored?.prefs ?? {} };
+    const player: Player = { id, name, state, x, y, map: this.opts.mapFor?.(), lastMoveMs: now, view: new PresenceView(delta), stream: new StateStream(delta), key, lastSaved: '', lastCombat: {}, stock: { have: {}, at: now }, chests: { at: now }, prefs: stored?.prefs ?? {} };
     this.players.set(id, player);
     return [...out, { to: id, msg: { t: 'welcome', v: PROTOCOL_VERSION, playerId: id, tickMs: this.tickMs, x, y, resumed, ...(Object.keys(player.prefs).length ? { prefs: player.prefs } : {}), ...(this.hosts.has(id) ? { host: true } : {}), ...(isTuned(this.tuning) ? { tuning: this.tuning } : {}) } }, this.snapshot(player), ...(this.reset ? [{ to: id, msg: { t: 'reset', phase: 'countdown', scope: this.reset.scope, inMs: Math.max(0, this.reset.at - now), by: this.reset.by } satisfies ServerMessage }] : [])];
   }
@@ -521,6 +523,7 @@ export class Room {
     // Too far comes first: a refused far attempt must not use up the cooldown of the real one.
     if (!this.inReach(p, action)) return fail(action.kind === 'defeat' || action.kind === 'hurt' ? 'Quái này không ở gần bạn.' : action.kind === 'openChest' ? 'Rương này không ở gần bạn.' : 'Đứng gần hơn để nói chuyện hoặc giao dịch.');
     if (action.kind === 'defeat' && available(p.stock, action.monster, this.opts.content, this.opts.now()) < 1) return fail('Quái ở đây chưa kịp xuất hiện lại.');
+    if (action.kind === 'openChest' && chestsAvailable(p.chests, this.opts.content, this.opts.now()) < 1) return fail('Chưa có rương nào mới ở quanh đây.');
     const pace = COMBAT_PACE[action.kind];
     if (pace) {
       const t = this.opts.now();
@@ -556,6 +559,7 @@ export class Room {
     if (action.kind === 'gatherStart') p.job = { node: action.node, startedAt: this.opts.now(), durMs: r.state.work?.durMs ?? 0 };
     if (SHARED_KINDS.has(action.kind)) this.worldDirty = true;
     if (action.kind === 'defeat') takeOne(p.stock, action.monster, this.opts.content, this.opts.now());
+    if (action.kind === 'openChest') takeChest(p.chests, this.opts.content, this.opts.now());
     this.store(p, r.state);
     if (r.events.some((e) => e.type === 'fainted')) this.sendHome(p);
     return [{ to: p.id, msg: { t: 'result', seq, ok: true, events: r.events } }, this.snapshot(p)];

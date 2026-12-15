@@ -35,3 +35,30 @@ export function takeOne(stock: Stock, monster: string, content: Content, now: nu
   stock.at = now;
   return true;
 }
+
+/**
+ * Chests a player can plausibly have found: the wilds hold at most `max` at once and add one about every
+ * `everySeconds` (the client waits 0.6–1.4 of that; the fastest end is counted here), so a client cannot claim
+ * chests faster than they come up.
+ */
+export interface ChestStock {
+  /** Chests available at `at` (ms). Unset: full. */
+  have?: number;
+  at: number;
+}
+
+/** Chests this player could have in reach right now. */
+export function chestsAvailable(stock: ChestStock, content: Content, now: number): number {
+  const { max, everySeconds } = content.combat.chests;
+  const have = stock.have ?? max;
+  return Math.min(max, have + Math.max(0, now - stock.at) / (everySeconds * 0.6 * 1000));
+}
+
+/** Takes one chest from the supply. Returns false when none is left. */
+export function takeChest(stock: ChestStock, content: Content, now: number): boolean {
+  const left = chestsAvailable(stock, content, now);
+  if (left < 1) return false;
+  stock.have = left - 1;
+  stock.at = now;
+  return true;
+}
