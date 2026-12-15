@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { CONTENT } from '@starlight/content/content';
-import { PROTOCOL_VERSION, type ServerMessage } from '@starlight/net-protocol';
+import { encode, PROTOCOL_VERSION, type ServerMessage } from '@starlight/net-protocol';
 import { act, advance, newVillage, type Action } from '@starlight/sim/village';
 import { buildVillage } from '@starlight/sim/world/world';
-import { CHAT_BURST, CHAT_MIN_GAP_MS, MAX_MOVE_WINDOW_MS, MemoryStore, Room, STRIKES_TO_KICK, WORK_MIN_GAP_MS, type Outbound } from './index';
+import { CHAT_BURST, CHAT_MIN_GAP_MS, MAX_MOVE_WINDOW_MS, MemoryStore, Room, encodedText, STRIKES_TO_KICK, WORK_MIN_GAP_MS, type Outbound } from './index';
 
 const NODES = buildVillage().nodes;
 const PARCELS = [{ id: 'home', x0: 0, y0: 0, w: 4, h: 4, starter: true }];
@@ -350,6 +350,20 @@ describe('Room with several players', () => {
     const out = room.presenceTick();
     expect(out.map((o) => o.to)).toEqual(['a']);
     expect(of(out, 'presence')[0].others[0]).toMatchObject({ id: expect.any(String), x: 11, y: 10 });
+  });
+
+  it('snapshots and presence carry their wire text, the same as encoding them', () => {
+    const { clock, send, hello, room } = setup(2, { spawn: { x: 10, y: 10 } });
+    const out = [...hello('a'), ...hello('b')];
+    clock.t = 200;
+    send('b', { t: 'move', seq: 1, x: 11, y: 10 });
+    clock.t = 1200;
+    out.push(...room.tick(), ...room.presenceTick());
+    const built = out.filter((o) => o.msg.t === 'snapshot' || o.msg.t === 'presence');
+    expect(built.some((o) => o.msg.t === 'snapshot')).toBe(true);
+    expect(built.some((o) => o.msg.t === 'presence')).toBe(true);
+    for (const o of built) expect(encodedText(o.msg)).toBe(encode(o.msg));
+    expect(encodedText({ t: 'pong', n: 1 })).toBeUndefined();
   });
 
   it('talking to a resident needs standing near them', () => {
