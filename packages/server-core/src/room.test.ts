@@ -3,7 +3,7 @@ import { CONTENT } from '@starlight/content/content';
 import { encode, PROTOCOL_VERSION, type ServerMessage } from '@starlight/net-protocol';
 import { act, advance, newVillage, type Action } from '@starlight/sim/village';
 import { buildVillage } from '@starlight/sim/world/world';
-import { CHAT_BURST, CHAT_MIN_GAP_MS, MAX_MOVE_WINDOW_MS, MemoryStore, Room, encodedText, STRIKES_TO_KICK, WORK_MIN_GAP_MS, type Outbound } from './index';
+import { CHAT_BURST, CHAT_MIN_GAP_MS, COMBAT_PACE, MAX_MOVE_WINDOW_MS, MemoryStore, Room, encodedText, STRIKES_TO_KICK, WORK_MIN_GAP_MS, type Outbound } from './index';
 
 const NODES = buildVillage().nodes;
 const PARCELS = [{ id: 'home', x0: 0, y0: 0, w: 4, h: 4, starter: true }];
@@ -528,25 +528,45 @@ describe('Room with several players', () => {
   });
 
   describe('combat claims', () => {
-    it('refuses a kill claimed from far away and kills claimed faster than the pace limit', () => {
-      const { hello, send, room, clock, of, gather } = setup();
+    it('refuses a kill claimed from far away, takes a sweep that kills a pack at once, and refuses kills past the pace', () => {
+      const { hello, send, room, clock, of } = setup();
       hello();
-      const z = CONTENT.combat.zones[0];
+      // A zone with a big pack, so the spawn stock is not what runs out first.
+      const z = CONTENT.combat.zones.reduce((a, q) => (q.max > a.max && !CONTENT.combat.monsters[q.monster].boss ? q : a));
       const [x0, y0] = z.area;
+      let seq = 1;
+      const kill = () => of(send('c1', { t: 'cmd', seq: seq++, action: { kind: 'defeat', monster: z.monster } }), 'result')[0];
       // At the spawn (far from any zone): refused.
-      expect(of(send('c1', { t: 'cmd', seq: 1, action: { kind: 'defeat', monster: z.monster } }), 'result')[0].ok).toBe(false);
-      // Move next to the zone step by step (speed limit applies), then claim twice quickly.
+      expect(kill().ok).toBe(false);
       const p = (room as unknown as { players: Map<string, { x: number; y: number }> }).players.get('c1')!;
       p.x = x0;
       p.y = y0;
-      // Only 100 ms after the far attempt: it did not use up the pace limit.
+      // Only 100 ms after the far attempt: it did not use up the pace limit. A sweep kills the whole pack in one frame.
       clock.t += 100;
-      expect(of(send('c1', { t: 'cmd', seq: 2, action: { kind: 'defeat', monster: z.monster } }), 'result')[0].ok).toBe(true);
-      clock.t += 100;
-      const fast = of(send('c1', { t: 'cmd', seq: 3, action: { kind: 'defeat', monster: z.monster } }), 'result')[0];
-      expect(fast).toMatchObject({ ok: false, reason: 'Quá nhanh.' });
+      const pack = Math.min(z.max, COMBAT_PACE.defeat.burst);
+      for (let i = 0; i < pack; i++) expect(kill().ok, `kill ${i + 1} of the sweep`).toBe(true);
+      // A script that keeps claiming at once runs dry.
+      let refused = 0;
+      for (let i = 0; i < 10; i++) if (!kill().ok) refused++;
+      expect(refused).toBeGreaterThan(0);
+      // After a pause the pace allows kills again.
       clock.t += 1000;
-      expect(of(send('c1', { t: 'cmd', seq: 4, action: { kind: 'defeat', monster: z.monster } }), 'result')[0].ok).toBe(true);
+      expect(kill().ok).toBe(true);
+    });
+
+    it('a volley that lands many bolts in one frame is taken whole', () => {
+      const { hello, send, room, clock, of } = setup();
+      hello();
+      const z = CONTENT.combat.zones.find((q) => !CONTENT.combat.monsters[q.monster].boss)!;
+      const p = (room as unknown as { players: Map<string, { x: number; y: number }> }).players.get('c1')!;
+      p.x = z.area[0];
+      p.y = z.area[1];
+      clock.t += 100;
+      let seq = 1;
+      const hit = () => of(send('c1', { t: 'cmd', seq: seq++, action: { kind: 'hurt', monster: z.monster, guard: 0, mult: 0.01 } }), 'result')[0];
+      const results = Array.from({ length: 11 }, hit);
+      expect(results.filter((r) => !r.ok)).toEqual([]);
+      expect(room.takeKicked()).toEqual([]);
     });
 
     it('refuses kills beyond what the zone could have spawned until it refills', () => {
