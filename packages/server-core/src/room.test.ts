@@ -578,6 +578,28 @@ describe('Room with several players', () => {
       expect(kill().ok).toBe(true);
     });
 
+    it('refuses chests beyond what the wilds could have offered until more come up', () => {
+      const { hello, send, room, clock, of } = setup();
+      hello();
+      const { max, everySeconds, areas } = CONTENT.combat.chests;
+      const a = areas.find((q) => q.weights.wood)!.area;
+      const p = (room as unknown as { players: Map<string, { x: number; y: number }> }).players.get('c1')!;
+      p.x = a[0];
+      p.y = a[1];
+      let seq = 1;
+      const open = () => of(send('c1', { t: 'cmd', seq: seq++, action: { kind: 'openChest', tier: 'wood' } }), 'result')[0];
+      const gap = (1000 / COMBAT_PACE.openChest.perSec) + 1;
+      for (let i = 0; i < max; i++) {
+        clock.t += gap;
+        expect(open().ok, `chest ${i + 1}`).toBe(true);
+      }
+      clock.t += gap;
+      expect(open()).toMatchObject({ ok: false });
+      // The next chest comes up after the fastest spawn wait.
+      clock.t += everySeconds * 0.6 * 1000;
+      expect(open().ok).toBe(true);
+    });
+
     it('a volley that lands many bolts in one frame is taken whole', () => {
       const { hello, send, room, clock, of } = setup();
       hello();
