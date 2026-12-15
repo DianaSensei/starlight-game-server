@@ -6,8 +6,8 @@ import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { encode, MAX_MESSAGE_CHARS } from '@starlight/net-protocol';
-import { Room, type Outbound } from '@starlight/server-core';
+import { encode, MAX_MESSAGE_CHARS, type ServerMessage } from '@starlight/net-protocol';
+import { encodedText, Room, type Outbound } from '@starlight/server-core';
 
 export interface GameSocketOptions {
   room: Room;
@@ -59,9 +59,14 @@ export function attachGameSocket(http: Server, opts: GameSocketOptions): GameSoc
   const sockets = new Map<string, WebSocket>();
 
   const deliver = (out: Outbound[]) => {
+    // A message sent to many players (a broadcast) is the same object for each: it is turned into text once.
+    const texts = new Map<ServerMessage, string>();
     for (const { to, msg } of out) {
       const ws = sockets.get(to);
-      if (ws && ws.readyState === ws.OPEN) ws.send(encode(msg));
+      if (!ws || ws.readyState !== ws.OPEN) continue;
+      let text = texts.get(msg);
+      if (text === undefined) texts.set(msg, (text = encodedText(msg) ?? encode(msg)));
+      ws.send(text);
     }
   };
 

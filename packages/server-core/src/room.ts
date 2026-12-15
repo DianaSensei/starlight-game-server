@@ -89,6 +89,11 @@ export interface RoomOptions {
 
 export type Outbound = { to: string; msg: ServerMessage };
 
+/** Messages whose JSON text the room already built while checking for changes (snapshots, presence). */
+const preEncoded = new WeakMap<ServerMessage, string>();
+/** The wire text of `msg` when the room already built it, so the transport does not stringify the same state twice. Equal to `encode(msg)`. */
+export const encodedText = (msg: ServerMessage): string | undefined => preEncoded.get(msg);
+
 /** How far a hero steps to get out of something built over them (matches `escapeSpot` in the game). */
 const ESCAPE_REACH = 8;
 
@@ -593,10 +598,12 @@ export class Room {
     const pick = this.opts.placeNode;
     const events: VillageEvent[] = [];
     if (!pick) return events;
+    // Farm land does not change while nodes are placed (only the world does), so it is worked out once, and only when a node is due.
+    let occupied: Set<string> | null = null;
     for (const [id, n] of Object.entries(this.world.nodes)) {
       if (!n.place) continue;
       const base = mergeState(this.world, this.template);
-      const occupied = this.farmTiles();
+      occupied ??= this.farmTiles();
       const at = pick(base, id, occupied);
       // The picker is told what to avoid, but the room has the last word: a spot on someone's land waits for the next tick.
       if (!at || occupied.has(`${at.x},${at.y}`)) continue;
@@ -620,12 +627,16 @@ export class Room {
     const others: PlayerView[] = [];
     for (const q of this.players.values()) {
       if (q === p) continue;
-      if (Math.hypot(q.x - p.x, q.y - p.y) <= VIEW_RADIUS) others.push({ id: q.id, name: q.name, x: round2(q.x), y: round2(q.y) });
+      const dx = q.x - p.x;
+      const dy = q.y - p.y;
+      if (dx * dx + dy * dy <= VIEW_RADIUS * VIEW_RADIUS) others.push({ id: q.id, name: q.name, x: round2(q.x), y: round2(q.y) });
     }
     const json = JSON.stringify(others);
     if (json === p.lastPresence) return null;
     p.lastPresence = json;
-    return { to: p.id, msg: { t: 'presence', tick: this.tickNo, others } };
+    const msg: ServerMessage = { t: 'presence', tick: this.tickNo, others };
+    preEncoded.set(msg, `{"t":"presence","tick":${this.tickNo},"others":${json}}`);
+    return { to: p.id, msg };
   }
 
   private snapshot(p: Player): Outbound;
@@ -635,7 +646,9 @@ export class Room {
     const json = JSON.stringify(state);
     if (onlyIfChanged && json === p.lastSent) return null;
     p.lastSent = json;
-    return { to: p.id, msg: { t: 'snapshot', tick: this.tickNo, state } };
+    const msg: ServerMessage = { t: 'snapshot', tick: this.tickNo, state };
+    preEncoded.set(msg, `{"t":"snapshot","tick":${this.tickNo},"state":${json}}`);
+    return { to: p.id, msg };
   }
 
   private err(to: string, code: Extract<ServerMessage, { t: 'error' }>['code'], message: string): Outbound {
