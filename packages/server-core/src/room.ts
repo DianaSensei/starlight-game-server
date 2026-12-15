@@ -47,8 +47,18 @@ export const MOVE_BURST_REFILL = 1.5;
 const PATH_STEP = 0.5;
 /** How close to a node a player must be to gather from it, in tiles. */
 export const GATHER_RANGE = 2.5;
-/** Fewest ms between two claims of the same combat result from one player (a kill, a hit taken, a chest). */
-export const COMBAT_MIN_GAP_MS: Record<string, number> = { defeat: 800, hurt: 250, openChest: 1500 };
+/**
+ * How fast one player may claim each combat result: `burst` claims at once, then `perSec` more each second.
+ * A sweep kills several monsters in one frame and a volley lands several bolts together, so a fixed gap between two
+ * claims refused real play; the long-run pace is what tells a script from a hand. Defeat keeps its old pace of one per
+ * 800 ms (and the spawn stock still caps kills per zone); a burst of 6 covers the biggest pack a sweep can catch.
+ * Hurt allows a whole volley (up to 11 bolts) to land. A chest stays at one per 1.5 s.
+ */
+export const COMBAT_PACE: Record<string, { burst: number; perSec: number }> = {
+  defeat: { burst: 6, perSec: 1.25 },
+  hurt: { burst: 12, perSec: 4 },
+  openChest: { burst: 1, perSec: 1 / 1.5 },
+};
 /** Fewest ms between two gathers or two casts from one player: faster is a script, not a hand. */
 export const WORK_MIN_GAP_MS: Record<string, number> = { gather: 250, gatherStart: 250, fish: 1000 };
 /** A gather completes only after this share of the job's length has passed on the server's own clock (the rest is network slack). */
@@ -128,8 +138,10 @@ interface Player {
   key?: string;
   /** JSON of what was last saved, to skip identical saves. */
   lastSaved: string;
-  /** When each combat result was last accepted (ms), for COMBAT_MIN_GAP_MS. */
+  /** When each gather or cast was last accepted (ms), for WORK_MIN_GAP_MS. */
   lastCombat: Record<string, number>;
+  /** Combat claims left in each burst (see COMBAT_PACE) and when it was last counted (ms). Unset: full. */
+  pace?: Record<string, { left: number; at: number }>;
   /** The timed gather job in progress, with the server's own start time (never the client's). */
   job?: { node: string; startedAt: number; durMs: number } | null;
   /** Monsters the world could have spawned for this player, see spawnStock. */
@@ -493,7 +505,15 @@ export class Room {
     // Too far comes first: a refused far attempt must not use up the cooldown of the real one.
     if (!isInReach(anchorFor(action, this.opts.content), p.x, p.y)) return fail(action.kind === 'defeat' || action.kind === 'hurt' ? 'Quái này không ở gần bạn.' : action.kind === 'openChest' ? 'Rương này không ở gần bạn.' : 'Đứng gần hơn để nói chuyện hoặc giao dịch.');
     if (action.kind === 'defeat' && available(p.stock, action.monster, this.opts.content, this.opts.now()) < 1) return fail('Quái ở đây chưa kịp xuất hiện lại.');
-    const gap = COMBAT_MIN_GAP_MS[action.kind] ?? WORK_MIN_GAP_MS[action.kind];
+    const pace = COMBAT_PACE[action.kind];
+    if (pace) {
+      const t = this.opts.now();
+      const was = (p.pace ??= {})[action.kind];
+      const left = was ? Math.min(pace.burst, was.left + (Math.max(0, t - was.at) / 1000) * pace.perSec) : pace.burst;
+      if (left < 1) return this.tooFast(p, t, fail('Quá nhanh.'));
+      p.pace[action.kind] = { left: left - 1, at: t };
+    }
+    const gap = WORK_MIN_GAP_MS[action.kind];
     if (gap) {
       const t = this.opts.now();
       const last = p.lastCombat[action.kind] ?? -Infinity;
