@@ -12,6 +12,8 @@ Authoritative multiplayer server for [Starlight World](https://github.com/DianaS
 | `apps/server/src/bots.ts` | Load test: `npm run bots -- 100 20` (100 bots, 20 seconds). |
 | `vendor/starlight-world` | Git submodule, pinned. Provides `@starlight/sim`, `@starlight/content`, `@starlight/net-protocol`. |
 
+Coding conventions (shared with starlight-world, partly checked by `apps/server/src/conventions.test.ts`): [`CONVENTIONS.md`](CONVENTIONS.md).
+
 The wire protocol (`net-protocol`) stays in starlight-world because the game client uses it too. Bumping the submodule is how the server picks up rule or protocol changes.
 
 ## Run
