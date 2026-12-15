@@ -22,6 +22,10 @@ import { footprint } from '@starlight/sim/building';
 import { act, advance, placePlots, type NodeSpot, type ParcelSpot, type VillageEvent, type VillageState } from '@starlight/sim/village';
 import type { RoomStore } from './store';
 import { available, takeOne, type Stock } from './spawnStock';
+import { InterestGrid, presenceDeltaFor, presenceListFor, PresenceView, VIEW_LEAVE_RADIUS, type Member } from './presence';
+import { joinParts, partsOf, StateStream, type Part } from './stateStream';
+
+export { VIEW_LEAVE_RADIUS, VIEW_RADIUS } from './presence';
 
 /** Fastest a player may travel, tiles per second (the client's MAX_SPEED is 5.4). */
 export const MAX_MOVE_SPEED = 5.4;
@@ -76,8 +80,6 @@ const SHARED_KINDS = new Set(['gather', 'buy', 'sell', 'build', 'demolish', 'fil
 export const CHAT_MIN_GAP_MS = 500;
 export const CHAT_BURST = 8;
 export const CHAT_WINDOW_MS = 10_000;
-/** Other players farther away than this are not sent, in tiles. */
-export const VIEW_RADIUS = 30;
 
 export interface RoomOptions {
   content: Content;
@@ -119,7 +121,7 @@ export const encodedText = (msg: ServerMessage): string | undefined => preEncode
 /** How far a hero steps to get out of something built over them (matches `escapeSpot` in the game). */
 const ESCAPE_REACH = 8;
 
-interface Player {
+interface Player extends Member {
   id: string;
   /** This player's own map, see `RoomOptions.mapFor`. */
   map?: ReturnType<NonNullable<RoomOptions['mapFor']>>;
@@ -131,9 +133,8 @@ interface Player {
   /** Burst allowance left (tiles) and when it was last spent (ms), see MOVE_BURST_TILES. Unset: full. */
   burst?: number;
   burstAt?: number;
-  /** JSON of the last state / presence sent, to skip identical messages. */
-  lastSent: string;
-  lastPresence: string;
+  /** The state messages sent to this connection so far, to skip identical ones and to send only what changed. */
+  stream: StateStream;
   /** The player's secret from `hello.resume`; players without one are never saved. */
   key?: string;
   /** JSON of what was last saved, to skip identical saves. */
@@ -262,9 +263,13 @@ export class Room {
 
   private handle(id: string, msg: ClientMessage): Outbound[] {
     if (msg.t === 'ping') return [{ to: id, msg: { t: 'pong', n: msg.n } }];
-    if (msg.t === 'hello') return this.join(id, msg.v, msg.name, msg.resume);
+    if (msg.t === 'hello') return this.join(id, msg.v, msg.name, msg.resume, msg.caps?.includes('delta') ?? false);
     const p = this.players.get(id);
     if (!p) return [this.err(id, 'not-joined', 'send hello first')];
+    if (msg.t === 'resync') {
+      p.stream.restart();
+      return [this.snapshot(p)];
+    }
     if (msg.t === 'prefs') {
       p.prefs = msg.prefs;
       return [];
@@ -292,7 +297,7 @@ export class Room {
     return [...this.players.keys()].map((to) => ({ to, msg: { t: 'chat', id: p.id, name: p.name, text } }) satisfies Outbound);
   }
 
-  private join(id: string, v: number, name: string, resume?: string): Outbound[] {
+  private join(id: string, v: number, name: string, resume: string | undefined, delta: boolean): Outbound[] {
     if (this.players.has(id)) return [this.err(id, 'bad-message', 'already joined')];
     if (v !== PROTOCOL_VERSION) return [this.err(id, 'version', `server speaks protocol ${PROTOCOL_VERSION}, client sent ${v}`)];
     const out: Outbound[] = [];
@@ -333,7 +338,7 @@ export class Room {
       y = stored.y;
       resumed = true;
     }
-    const player: Player = { id, name, state, x, y, map: this.opts.mapFor?.(), lastMoveMs: now, lastSent: '', lastPresence: '', key, lastSaved: '', lastCombat: {}, stock: { have: {}, at: now }, prefs: stored?.prefs ?? {} };
+    const player: Player = { id, name, state, x, y, map: this.opts.mapFor?.(), lastMoveMs: now, view: new PresenceView(delta), stream: new StateStream(delta), key, lastSaved: '', lastCombat: {}, stock: { have: {}, at: now }, prefs: stored?.prefs ?? {} };
     this.players.set(id, player);
     return [...out, { to: id, msg: { t: 'welcome', v: PROTOCOL_VERSION, playerId: id, tickMs: this.tickMs, x, y, resumed, ...(Object.keys(player.prefs).length ? { prefs: player.prefs } : {}), ...(this.hosts.has(id) ? { host: true } : {}), ...(isTuned(this.tuning) ? { tuning: this.tuning } : {}) } }, this.snapshot(player), ...(this.reset ? [{ to: id, msg: { t: 'reset', phase: 'countdown', scope: this.reset.scope, inMs: Math.max(0, this.reset.at - now), by: this.reset.by } satisfies ServerMessage }] : [])];
   }
@@ -453,7 +458,7 @@ export class Room {
       q.job = null;
       // A filled pond does not un-fill itself on an old map: start the map again with the world.
       q.map = this.opts.mapFor?.();
-      q.lastSent = '';
+      q.stream.restart();
       q.lastSaved = '';
       if (r.scope === 'all') {
         q.state = splitState(this.opts.newState()).player;
@@ -605,9 +610,8 @@ export class Room {
     for (const p of this.players.values()) {
       const snap = this.snapshot(p, true);
       if (snap) out.push(snap);
-      const pres = this.presence(p);
-      if (pres) out.push(pres);
     }
+    this.presenceAll(out);
     return out;
   }
 
@@ -618,10 +622,7 @@ export class Room {
    */
   presenceTick(): Outbound[] {
     const out: Outbound[] = [];
-    for (const p of this.players.values()) {
-      const pres = this.presence(p);
-      if (pres) out.push(pres);
-    }
+    this.presenceAll(out);
     return out;
   }
 
@@ -672,32 +673,51 @@ export class Room {
     p.state = player;
   }
 
-  private presence(p: Player): Outbound | null {
-    const others: PlayerView[] = [];
-    for (const q of this.players.values()) {
-      if (q === p) continue;
-      const dx = q.x - p.x;
-      const dy = q.y - p.y;
-      if (dx * dx + dy * dy <= VIEW_RADIUS * VIEW_RADIUS) others.push({ id: q.id, name: q.name, x: round2(q.x), y: round2(q.y) });
+  /** Players by grid cell, refilled at each presence pass. */
+  private grid = new InterestGrid<Player>(VIEW_LEAVE_RADIUS);
+  private nearBuf: Player[] = [];
+  private presencePass = 0;
+
+  /** Presence for every player whose view changed. */
+  private presenceAll(out: Outbound[]): void {
+    const pass = ++this.presencePass;
+    let filled = false;
+    for (const p of this.players.values()) {
+      let r;
+      if (p.view.delta) {
+        if (!filled) this.grid.fill(this.players.values());
+        filled = true;
+        r = presenceDeltaFor(p, this.grid.near(p.x, p.y, this.nearBuf), this.tickNo, pass);
+      } else {
+        r = presenceListFor(p, this.players.values(), this.tickNo);
+      }
+      if (!r) continue;
+      preEncoded.set(r.msg, r.text);
+      out.push({ to: p.id, msg: r.msg });
     }
-    const json = JSON.stringify(others);
-    if (json === p.lastPresence) return null;
-    p.lastPresence = json;
-    const msg: ServerMessage = { t: 'presence', tick: this.tickNo, others };
-    preEncoded.set(msg, `{"t":"presence","tick":${this.tickNo},"others":${json}}`);
-    return { to: p.id, msg };
   }
+
+  /** The world's parts (see stateStream), kept while the world object is the same: every player's snapshot starts with them. */
+  private worldParts: { of: WorldState; parts: Part[] } | null = null;
 
   private snapshot(p: Player): Outbound;
   private snapshot(p: Player, onlyIfChanged: true): Outbound | null;
   private snapshot(p: Player, onlyIfChanged = false): Outbound | null {
     const state = mergeState(this.world, p.state);
-    const json = JSON.stringify(state);
-    if (onlyIfChanged && json === p.lastSent) return null;
-    p.lastSent = json;
-    const msg: ServerMessage = { t: 'snapshot', tick: this.tickNo, state };
-    preEncoded.set(msg, `{"t":"snapshot","tick":${this.tickNo},"state":${json}}`);
-    return { to: p.id, msg };
+    let parts: Part[] | null = null;
+    let json: string;
+    if (p.stream.delta) {
+      if (this.worldParts?.of !== this.world) this.worldParts = { of: this.world, parts: partsOf(this.world) };
+      // mergeState puts the world's fields first, then the player's (the two never share a field).
+      parts = partsOf(p.state, this.worldParts.parts.slice());
+      json = joinParts(parts);
+    } else {
+      json = JSON.stringify(state);
+    }
+    if (onlyIfChanged && p.stream.same(json)) return null;
+    const r = p.stream.next(state, parts, json, this.tickNo);
+    preEncoded.set(r.msg, r.text);
+    return { to: p.id, msg: r.msg };
   }
 
   private err(to: string, code: Extract<ServerMessage, { t: 'error' }>['code'], message: string): Outbound {
@@ -705,7 +725,6 @@ export class Room {
   }
 }
 
-const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /** True when every tile sampled along the straight line from (x0,y0) to (x1,y1) is walkable. */
 function pathWalkable(walk: (tx: number, ty: number) => boolean, x0: number, y0: number, x1: number, y1: number): boolean {
