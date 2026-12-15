@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { CONTENT } from '@starlight/content/content';
 import { encode, PROTOCOL_VERSION, type ServerMessage } from '@starlight/net-protocol';
 import { act, advance, newVillage, type Action } from '@starlight/sim/village';
-import { buildVillage } from '@starlight/sim/world/world';
+import { buildVillage, findPath, walkable } from '@starlight/sim/world/world';
 import { CHAT_BURST, CHAT_MIN_GAP_MS, COMBAT_PACE, MAX_MOVE_WINDOW_MS, MemoryStore, Room, encodedText, STRIKES_TO_KICK, WORK_MIN_GAP_MS, type Outbound } from './index';
 
 const NODES = buildVillage().nodes;
@@ -374,6 +374,30 @@ describe('Room with several players', () => {
     const near = setup(1, { spawn: { x: 7, y: 8 } });
     near.hello('a');
     expect(near.of(near.send('a', cmd(1, { kind: 'talk', npc: 'smith' })), 'result')[0].ok).toBe(true);
+  });
+
+  it("a resident on their way round what this player built is close enough to talk to", () => {
+    // A long wall across the middle of Pell's walk to work: their game sends Pell round it, well off the shared route.
+    const open = { ...buildVillage(), openStage: Infinity };
+    const pell = CONTENT.residents.find((r) => r.id === 'farmer')!;
+    const [home, work] = [pell.places.home, pell.places.work];
+    const route = findPath(open, { x: home[0], y: home[1] }, { x: work[0], y: work[1] })!;
+    const mid = route[Math.floor(route.length / 2)];
+    const [mx, my] = [Math.round(mid.x), Math.round(mid.y)];
+    const walk = (x: number, y: number) => walkable(open, x, y) && !(y === my && Math.abs(x - mx) <= 6);
+    const blocked = open.blocked.map((row, y) => row.map((_, x) => !walk(x, y)));
+    const detour = findPath({ ...open, blocked, gates: [], openStage: Infinity }, { x: home[0], y: home[1] }, { x: work[0], y: work[1] })!;
+    const off = (x: number, y: number) => Math.min(...route.map((q) => Math.hypot(q.x - x, q.y - y)));
+    const spawn = detour.reduce((a, b) => (off(b.x, b.y) > off(a.x, a.y) ? b : a));
+    const talk = (extra: Partial<ConstructorParameters<typeof Room>[0]>) => {
+      const r = setup(1, { spawn, ...extra });
+      r.hello('a');
+      return r.of(r.send('a', cmd(1, { kind: 'talk', npc: 'farmer' })), 'result')[0].ok;
+    };
+    expect(talk({ mapFor: () => () => walk })).toBe(true);
+    // Without the wall on this player's map, Pell never walks there.
+    expect(talk({ mapFor: () => () => (x, y) => walkable(open, x, y) })).toBe(false);
+    expect(talk({})).toBe(false);
   });
 
   it('moves are limited by speed and terrain', () => {
