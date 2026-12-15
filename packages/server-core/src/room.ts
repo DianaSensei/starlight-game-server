@@ -480,6 +480,17 @@ export class Room {
   takeKicked(): string[] {
     return this.kicked.splice(0);
   }
+  /**
+   * Whether `p` stands close enough for `action`. A resident's reach is worked out on the shared map first; when that
+   * says no, again on this player's own map, where their game sends residents round what they built.
+   */
+  private inReach(p: Player, action: Parameters<typeof act>[1]): boolean {
+    const shared = anchorFor(action, this.opts.content);
+    if (isInReach(shared, p.x, p.y)) return true;
+    if (!shared?.spots.length || !p.map) return false;
+    return isInReach(anchorFor(action, this.opts.content, p.map(mergeState(this.world, p.state))), p.x, p.y);
+  }
+
   private tooFast(p: Player, t: number, refusal: Outbound[]): Outbound[] {
     const recent = [...(p.strikes ?? []).filter((x) => t - x < STRIKE_WINDOW_MS), t];
     p.strikes = recent;
@@ -503,7 +514,7 @@ export class Room {
       if (Math.hypot(spot.x - p.x, spot.y - p.y) > GATHER_RANGE) return fail('Đứng gần hơn để khai thác.');
     }
     // Too far comes first: a refused far attempt must not use up the cooldown of the real one.
-    if (!isInReach(anchorFor(action, this.opts.content), p.x, p.y)) return fail(action.kind === 'defeat' || action.kind === 'hurt' ? 'Quái này không ở gần bạn.' : action.kind === 'openChest' ? 'Rương này không ở gần bạn.' : 'Đứng gần hơn để nói chuyện hoặc giao dịch.');
+    if (!this.inReach(p, action)) return fail(action.kind === 'defeat' || action.kind === 'hurt' ? 'Quái này không ở gần bạn.' : action.kind === 'openChest' ? 'Rương này không ở gần bạn.' : 'Đứng gần hơn để nói chuyện hoặc giao dịch.');
     if (action.kind === 'defeat' && available(p.stock, action.monster, this.opts.content, this.opts.now()) < 1) return fail('Quái ở đây chưa kịp xuất hiện lại.');
     const pace = COMBAT_PACE[action.kind];
     if (pace) {
