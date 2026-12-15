@@ -419,6 +419,27 @@ describe('Room with several players', () => {
     expect(room.positionOf('a')).toEqual({ x: 13, y: 10 });
   });
 
+  it('a roll or a lunge goes through, but a run of them soon runs past what a player can do', () => {
+    const { clock, send, hello, of, room } = setup(1, { spawn: { x: 10, y: 10 } });
+    hello('a');
+    // The first tenth of a second of a 5-tile lunge while walking: about 3.7 tiles, past the walking limit of about 2.
+    const refused: number[] = [];
+    for (let i = 1; i <= 4; i++) {
+      clock.t = i * 100;
+      const at = room.positionOf('a')!;
+      if (of(send('a', { t: 'move', seq: i, x: at.x + 3.7, y: 10 }), 'correct').length) refused.push(i);
+    }
+    expect(refused).toEqual([4]);
+  });
+
+  it('a short move cannot slip through a wall that a long one could not', () => {
+    const { clock, send, hello, of } = setup(1, { spawn: { x: 10, y: 10 }, walkable: (x) => x !== 11 });
+    hello('a');
+    clock.t = 1000;
+    // 1.6 tiles: both ends are open, the tile in between is a wall.
+    expect(of(send('a', { t: 'move', seq: 1, x: 11.6, y: 10 }), 'correct')).toHaveLength(1);
+  });
+
   it('a jump cannot skip over a wall, but a normal step along it is fine', () => {
     const { clock, send, hello, of, room } = setup(1, { spawn: { x: 10, y: 10 }, walkable: (x) => x !== 13 });
     hello('a');

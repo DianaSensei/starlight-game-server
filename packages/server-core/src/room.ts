@@ -29,8 +29,20 @@ export const MAX_MOVE_SPEED = 5.4;
 const MOVE_SLACK = 1.5;
 /** The most time a move may be credited with since the last accepted one, in ms. Without a cap a player who stays silent for a minute could jump 300 tiles. */
 export const MAX_MOVE_WINDOW_MS = 3000;
-/** A jump longer than this (tiles) is checked tile by tile along the way, so a wall cannot be skipped. Normal steps (5 a second) are shorter and only the end tile is checked. */
-export const PATH_CHECK_FROM = 3;
+/**
+ * A move longer than this (tiles) is checked tile by tile along the way, so a wall cannot be skipped.
+ * A move of at most one tile cannot get past a whole tile, so only its end tile is checked; that also spares
+ * a normal step that cuts a corner.
+ */
+export const PATH_CHECK_FROM = 1;
+/**
+ * Extra tiles a player may cover beyond the walking limit, for a roll, a lunge or a dash (the longest, a
+ * 5-tile lunge, runs about 1.7 tiles past the limit in its first tenth of a second). Spent on such moves and
+ * refilled at MOVE_BURST_REFILL tiles per second, so a burst goes through but a script cannot keep running fast.
+ */
+export const MOVE_BURST_TILES = 6;
+/** Tiles per second the burst allowance refills: about one roll every two seconds. */
+export const MOVE_BURST_REFILL = 1.5;
 /** Distance between the tiles sampled along a long jump, in tiles. */
 const PATH_STEP = 0.5;
 /** How close to a node a player must be to gather from it, in tiles. */
@@ -106,6 +118,9 @@ interface Player {
   x: number;
   y: number;
   lastMoveMs: number;
+  /** Burst allowance left (tiles) and when it was last spent (ms), see MOVE_BURST_TILES. Unset: full. */
+  burst?: number;
+  burstAt?: number;
   /** JSON of the last state / presence sent, to skip identical messages. */
   lastSent: string;
   lastPresence: string;
@@ -317,11 +332,14 @@ export class Room {
     const walk = p.map ? p.map(mergeState(this.world, p.state)) : this.opts.walkable;
     // Something solid stands where the server has them (built over, a tree grown back): the client steps out of it at once.
     const buried = !!walk && !walk(Math.round(p.x), Math.round(p.y));
-    const reach = MAX_MOVE_SPEED * dt + MOVE_SLACK + (buried ? ESCAPE_REACH : 0);
+    const walkReach = MAX_MOVE_SPEED * dt + MOVE_SLACK + (buried ? ESCAPE_REACH : 0);
+    const burst = Math.min(MOVE_BURST_TILES, (p.burst ?? MOVE_BURST_TILES) + (Math.max(0, now - (p.burstAt ?? now)) / 1000) * MOVE_BURST_REFILL);
     const dist = Math.hypot(x - p.x, y - p.y);
-    if (dist > reach || (walk && (!walk(Math.round(x), Math.round(y)) || (!buried && dist > PATH_CHECK_FROM && !pathWalkable(walk, p.x, p.y, x, y))))) {
+    if (dist > walkReach + burst || (walk && (!walk(Math.round(x), Math.round(y)) || (!buried && dist > PATH_CHECK_FROM && !pathWalkable(walk, p.x, p.y, x, y))))) {
       return [{ to: p.id, msg: { t: 'correct', seq, x: p.x, y: p.y } }];
     }
+    p.burst = burst - Math.max(0, dist - walkReach);
+    p.burstAt = now;
     p.x = x;
     p.y = y;
     p.lastMoveMs = now;
