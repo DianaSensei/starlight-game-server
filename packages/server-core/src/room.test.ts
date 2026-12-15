@@ -583,6 +583,9 @@ describe('Room with several players', () => {
       hello();
       const { max, everySeconds, areas } = CONTENT.combat.chests;
       const a = areas.find((q) => q.weights.wood)!.area;
+      // Wood chests come up once the beacon has opened the wilds.
+      const r = room as unknown as { world: { beacon: { stage: number } } };
+      r.world = { ...r.world, beacon: { ...r.world.beacon, stage: CONTENT.combat.chests.tiers.wood.stage } };
       const p = (room as unknown as { players: Map<string, { x: number; y: number }> }).players.get('c1')!;
       p.x = a[0];
       p.y = a[1];
