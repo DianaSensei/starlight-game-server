@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CONTENT } from '@starlight/content/content';
 import { encode, PROTOCOL_VERSION, type ServerMessage } from '@starlight/net-protocol';
-import { act, advance, newVillage, type Action } from '@starlight/sim/village';
+import { act, advance, newVillage, type Action, type VillageState } from '@starlight/sim/village';
 import { buildVillage, findPath, walkable } from '@starlight/sim/world/world';
 import { CHAT_BURST, CHAT_MIN_GAP_MS, COMBAT_PACE, MAX_MOVE_WINDOW_MS, MemoryStore, Room, encodedText, STRIKES_TO_KICK, WORK_MIN_GAP_MS, type Outbound } from './index';
 
@@ -59,14 +59,17 @@ describe('Room', () => {
   });
 
   it('plays a farm loop over the protocol and ends in the same state as the offline engine', () => {
-    // Spawn next to Mira's stall: buying needs the shopkeeper within reach (she stands at 22,15).
-    const { room, clock, send, hello, of, gather } = setup(1, { spawn: { x: 21, y: 14 } });
+    // Spawn on the plot: farming needs the player within reach of the tile. The seed comes with the character (buying is checked elsewhere).
+    const seeded = (): VillageState => {
+      const v = fresh();
+      return { ...v, items: { ...v.items, 'seed:turnip': 1 } };
+    };
+    const { room, clock, send, hello, of, gather } = setup(1, { spawn: { x: 1, y: 1 }, newState: seeded });
     hello();
     // Offline reference: same actions at the same times through act/advance.
-    let ref = fresh();
+    let ref = seeded();
     const steps: [number, Action][] = [
       [1_000, { kind: 'till', x: 0, y: 0 }],
-      [2_000, { kind: 'buy', crop: 'turnip', qty: 1 }],
       [3_000, { kind: 'plant', x: 0, y: 0, crop: 'turnip' }],
       [4_000, { kind: 'water', x: 0, y: 0 }],
     ];
@@ -117,7 +120,7 @@ describe('Room with several players', () => {
   const cmd = (seq: number, action: Action) => ({ t: 'cmd', seq, action });
 
   it('players have their own gold and plots but share one world clock', () => {
-    const { room, clock, send, hello, gather } = setup(2, at);
+    const { room, clock, send, hello, gather } = setup(2, { ...at, spawn: { x: 1, y: 1 } });
     hello('a');
     hello('b');
     clock.t = 10_000;
@@ -706,5 +709,22 @@ describe('chat', () => {
     const sera = CONTENT.residents.find((x) => x.id === 'hunter')!;
     expect(sera.places.home[1]).toBeGreaterThan(26);
     expect(of(send('c1', { t: 'cmd', seq: 1, action: { kind: 'talk', npc: 'hunter' } }), 'result')[0].ok).toBe(false);
+  });
+});
+
+describe('work reach', () => {
+  it('farming, fishing and workshop actions are refused from far away and accepted next to the thing', () => {
+    const near = setup(1, { spawn: { x: 1, y: 1 } });
+    near.hello();
+    expect(near.of(near.send('c1', { t: 'cmd', seq: 1, action: { kind: 'till', x: 0, y: 0 } }), 'result')[0].ok).toBe(true);
+    const far = setup(1, { spawn: { x: 30, y: 30 } });
+    far.hello();
+    const till = far.of(far.send('c1', { t: 'cmd', seq: 1, action: { kind: 'till', x: 0, y: 0 } }), 'result')[0];
+    expect(till.ok).toBe(false);
+    expect(till).toMatchObject({ reason: 'Đứng gần ô đất hơn.' });
+    const fish = far.of(far.send('c1', { t: 'cmd', seq: 2, action: { kind: 'fish', pond: 'pond-1', perfect: false } }), 'result')[0];
+    expect(fish).toMatchObject({ ok: false, reason: 'Đứng gần ao hơn để câu.' });
+    const forge = far.of(far.send('c1', { t: 'cmd', seq: 3, action: { kind: 'collect', station: 'forge' } }), 'result')[0];
+    expect(forge).toMatchObject({ ok: false, reason: 'Đứng gần xưởng hơn.' });
   });
 });

@@ -51,6 +51,14 @@ export const MOVE_BURST_REFILL = 1.5;
 const PATH_STEP = 0.5;
 /** How close to a node a player must be to gather from it, in tiles. */
 export const GATHER_RANGE = 2.5;
+
+/** What a refused reach says: the action decides whether it is a person, a plot, a pond or a workshop that is too far. */
+function reachMessage(kind: string): string {
+  if (kind === 'till' || kind === 'plant' || kind === 'fertilize' || kind === 'water' || kind === 'harvest') return 'Đứng gần ô đất hơn.';
+  if (kind === 'fish' || kind === 'autoFishStart') return 'Đứng gần ao hơn để câu.';
+  if (kind === 'queue' || kind === 'collect' || kind === 'upgradeStation') return 'Đứng gần xưởng hơn.';
+  return 'Đứng gần hơn để nói chuyện hoặc giao dịch.';
+}
 /**
  * How fast one player may claim each combat result: `burst` claims at once, then `perSec` more each second.
  * A sweep kills several monsters in one frame and a volley lands several bolts together, so a fixed gap between two
@@ -521,7 +529,7 @@ export class Room {
       if (Math.hypot(spot.x - p.x, spot.y - p.y) > GATHER_RANGE) return fail('Đứng gần hơn để khai thác.');
     }
     // Too far comes first: a refused far attempt must not use up the cooldown of the real one.
-    if (!this.inReach(p, action)) return fail(action.kind === 'defeat' || action.kind === 'hurt' ? 'Quái này không ở gần bạn.' : action.kind === 'openChest' ? 'Rương này không ở gần bạn.' : 'Đứng gần hơn để nói chuyện hoặc giao dịch.');
+    if (!this.inReach(p, action)) return fail(action.kind === 'defeat' || action.kind === 'hurt' ? 'Quái này không ở gần bạn.' : action.kind === 'openChest' ? 'Rương này không ở gần bạn.' : reachMessage(action.kind));
     if (action.kind === 'defeat' && available(p.stock, action.monster, this.opts.content, this.opts.now()) < 1) return fail('Quái ở đây chưa kịp xuất hiện lại.');
     if (action.kind === 'openChest' && chestsAvailable(p.chests, this.opts.content, this.opts.now()) < 1) return fail('Chưa có rương nào mới ở quanh đây.');
     const pace = COMBAT_PACE[action.kind];

@@ -20,6 +20,7 @@ async function start(opts: { maxMessagesPerSecond?: number; allowedOrigins?: str
     now: () => Date.now(),
     tickMs: opts.tickMs ?? 1000,
     maxPlayers: 1,
+    spawn: { x: 1, y: 1 },
     newState: () => newVillage(CONTENT, [{ id: 'home', x0: 0, y0: 0, w: 4, h: 4, starter: true }], 5, Date.now(), NODES),
   });
   http = createServer();
