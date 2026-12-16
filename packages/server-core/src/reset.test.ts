@@ -13,7 +13,7 @@ const fresh = () => newVillage(CONTENT, PARCELS, 11, 0, NODES);
 function setup(extra: Partial<ConstructorParameters<typeof Room>[0]> = {}) {
   const clock = { t: 0 };
   const store = new MemoryStore();
-  const room = new Room({ content: CONTENT, newState: fresh, now: () => clock.t, maxPlayers: 4, store, resetWarningMs: 10_000, nodes: NODES, spawn: { x: 12, y: 14 }, ...extra });
+  const room = new Room({ content: CONTENT, newState: fresh, now: () => clock.t, maxPlayers: 4, store, resetWarningMs: 10_000, nodes: NODES, spawn: { x: 1, y: 1 }, ...extra });
   const send = (id: string, m: unknown) => room.receive(id, JSON.stringify(m));
   const of = <T extends ServerMessage['t']>(out: Outbound[], t: T) => out.filter((o) => o.msg.t === t).map((o) => ({ to: o.to, msg: o.msg as Extract<ServerMessage, { t: T }> }));
   const join = (id: string, name: string, key: string, host = false) => {
@@ -110,7 +110,7 @@ describe('host reset', () => {
     join('h', 'Host', 'hostkey0000000000000000000000000', true);
     join('g', 'Guest', 'guestkey000000000000000000000000');
     till('g');
-    send('g', { t: 'move', seq: 2, x: 12.5, y: 14 });
+    send('g', { t: 'move', seq: 2, x: 1.5, y: 1 });
     room.leave('g'); // a saved player who is offline
     join('g2', 'Guest', 'guestkey000000000000000000000000');
     till('g2');
@@ -119,7 +119,7 @@ describe('host reset', () => {
     const out = room.tick();
     expect(store.backups[0].players.get('guestkey000000000000000000000000')).toBeDefined(); // the old data is in the backup
     expect(mine('g2')).toBe(JSON.stringify(splitState(fresh()).player.plots));
-    expect(room.positionOf('g2')).toEqual({ x: 12, y: 14 });
+    expect(room.positionOf('g2')).toEqual({ x: 1, y: 1 });
     expect(of(out, 'correct').map((c) => c.to).sort()).toEqual(['g2', 'h']);
     expect(of(out, 'snapshot').length).toBeGreaterThanOrEqual(2);
     expect(JSON.stringify(store.loadPlayer('guestkey000000000000000000000000')!.state.plots)).toBe(JSON.stringify(splitState(fresh()).player.plots)); // what is saved now is the new character

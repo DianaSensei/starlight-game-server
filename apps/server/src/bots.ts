@@ -46,7 +46,7 @@ export async function runBots(bots: number, seconds: number, tickMs = 1000): Pro
     maxPlayers: bots,
     nodes: world.nodes,
     walkable: (x, y) => walkable(world, x, y),
-    spawn: world.spawn,
+    spawn: { x: world.parcels[0].x0 + 1.5, y: world.parcels[0].y0 + 1.5 }, // on the home plot: farming needs the player within reach of the tile
     parcels: world.parcels,
     placeNode: (state, id, occupied) => {
       for (let i = 0; i < 30; i++) {
@@ -80,7 +80,7 @@ export async function runBots(bots: number, seconds: number, tickMs = 1000): Pro
       const ws = new WebSocket(url);
       sockets.push(ws);
       let seq = 0;
-      let x = world.spawn.x, y = world.spawn.y;
+      let x = world.parcels[0].x0 + 1.5, y = world.parcels[0].y0 + 1.5;
       let rng = (i + 1) * 2654435761;
       const rand = () => ((rng = (rng * 1664525 + 1013904223) >>> 0) / 4294967296);
       ws.on('open', () => ws.send(JSON.stringify({ t: 'hello', v: PROTOCOL_VERSION, name: `bot${i}` })));
