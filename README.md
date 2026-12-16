@@ -45,7 +45,7 @@ Updating the rules: `git -C vendor/starlight-world fetch && git -C vendor/starli
 
 ## Status
 
-Online milestones M0 to M3 (server side) are done: one or more players per room, movement checks, shared resource nodes, presence, and a 100-bot test. Not done: combat (M4), persistence, accounts, deployment. Load results: see `docs/online/BOT_RESULTS.md` in starlight-world.
+Online milestones M0 to M3 (server side) are done: one or more players per room, movement checks, shared resource nodes, presence, and a 100-bot test. Persistence exists (`data/` JSON store, backups, host reset, tuning; see below). Not done: server-side combat results (M4), accounts and authentication (the `resume` key is a client-generated secret), public deployment. Load results: see `docs/online/BOT_RESULTS.md` in starlight-world.
 
 License: MIT (see `LICENSE`).
 

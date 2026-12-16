@@ -76,7 +76,7 @@ Sửa file này thì sửa cả hai repo trong cùng đợt.
 - Luật game (`sim`), giao thức và `server-core` có test cho mỗi thay đổi hành vi. Code vẽ chỉ test phần thuần (tính toán, chọn màu, chọn vật).
 - Test không phụ thuộc giờ thật hay `Math.random`: truyền đồng hồ và `Rng` vào.
 - Sửa lỗi thì thêm test tái hiện lỗi trước.
-- Trước khi mở PR: `npm run typecheck` và `npm test` (repo world thêm `npm run build:web`, `npm run build:plugin`).
+- Trước khi mở PR: `npm run typecheck` và `npm test` (repo world thêm `npm run build:web`).
 
 ## 9. Commit, nhánh và PR
 
