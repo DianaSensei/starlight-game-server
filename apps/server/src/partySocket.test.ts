@@ -152,4 +152,21 @@ describe('party socket (real WebSocket)', () => {
     expect(ps.roomOf('XYZ99')).toBeUndefined();
     expect(ps.roomOf('ABC12')).toBeDefined();
   });
+
+  it('the host chooses the game and the other player sees it', async () => {
+    const url = await start();
+    const a = player(url, 'An');
+    const b = player(url, 'Binh');
+    await until(() => a.client.status === 'online' && b.client.status === 'online');
+    await until(() => a.client.view().roster.length === 2 && b.client.view().roster.length === 2);
+    const host = a.client.view().host ? a : b;
+    const guest = host === a ? b : a;
+    expect(guest.client.view().host).toBe(false);
+    host.client.pickGame('sweep');
+    await until(() => guest.client.view().game === 'sweep');
+    host.client.setReady(true);
+    guest.client.setReady(true);
+    await until(() => guest.client.view().phase === 'playing');
+    expect(host.client.view().game).toBe('sweep');
+  });
 });
