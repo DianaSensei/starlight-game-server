@@ -14,7 +14,7 @@ async function start(opts: Parameters<typeof attachPartySocket>[1] = {}) {
   http = createServer();
   ps = attachPartySocket(http, { room: { countdownTicks: 6, resultsTicks: 20 }, ...opts });
   await new Promise<void>((r) => http.listen(0, '127.0.0.1', r));
-  return `ws://127.0.0.1:${(http.address() as AddressInfo).port}/party`;
+  return `ws://127.0.0.1:${(http.address() as AddressInfo).port}/party/ROOM1`;
 }
 
 const stoppers: (() => void)[] = [];
@@ -87,7 +87,7 @@ describe('party socket (real WebSocket)', () => {
     a.reconnect();
     await until(() => a.client.status === 'online');
     expect(a.client.me).toBe(id);
-    expect(ps.room.players.size).toBe(2);
+    expect(ps.roomOf('ROOM1')!.players.size).toBe(2);
   });
 
   it('refuses a page that is not allowed, and a wrong path', async () => {
@@ -100,7 +100,7 @@ describe('party socket (real WebSocket)', () => {
         ws.on('error', () => {});
       });
     expect(await code(url, 'http://evil.example')).toBe(403);
-    expect(await code(url.replace('/party', '/other'), 'http://good.example')).toBe(404);
+    expect(await code(url.replace('/party/ROOM1', '/other'), 'http://good.example')).toBe(404);
     expect(await code(url, 'http://good.example')).toBe(101);
   });
 
@@ -120,5 +120,36 @@ describe('party socket (real WebSocket)', () => {
     const a = player(url, 'An');
     await until(() => a.client.status === 'online');
     expect(ps.connections).toBeGreaterThanOrEqual(1);
+  });
+
+  it('keeps rooms apart, clears empty ones, and refuses bad codes and too many rooms', async () => {
+    const base = (await start({ maxRooms: 2, sweepMs: 50, room: { graceTicks: 1, countdownTicks: 6, resultsTicks: 20 } })).replace('/ROOM1', '');
+    const a = player(`${base}/abc12`, 'An'); // any case
+    const b = player(`${base}/ABC12`, 'Binh');
+    const c = player(`${base}/XYZ99`, 'Chi');
+    await until(() => a.client.status === 'online' && b.client.status === 'online' && c.client.status === 'online');
+    await until(() => a.client.view().roster.length === 2);
+    expect(a.client.view().roster.map((r) => r.name)).toEqual(['An', 'Binh']);
+    expect(c.client.view().roster.map((r) => r.name)).toEqual(['Chi']);
+    expect(ps.roomCount).toBe(2);
+    // A third room is refused while two are open; a bad code is not found.
+    const status = (u: string) =>
+      new Promise<number>((res) => {
+        const ws = new WebSocket(u);
+        ws.on('unexpected-response', (_r, r) => res(r.statusCode ?? 0));
+        ws.on('open', () => {
+          ws.terminate();
+          res(101);
+        });
+        ws.on('error', () => {});
+      });
+    expect(await status(`${base}/NEW77`)).toBe(503);
+    expect(await status(`${base}/ab`)).toBe(404);
+    expect(await status(`${base}/ABC12`)).toBe(101); // joining an open room is still fine
+    // Everyone leaves: the room goes away once its grace is over.
+    c.drop();
+    await until(() => ps.roomCount === 1, 8000);
+    expect(ps.roomOf('XYZ99')).toBeUndefined();
+    expect(ps.roomOf('ABC12')).toBeDefined();
   });
 });

@@ -63,9 +63,11 @@ The host types `RESET`; every player sees a 15 s countdown (the host can cancel)
 
 ## Party game (`npm run party`)
 
-A one-room server for the party game "Sàn sụp" (branch `party-game`). Rules and netcode live in the world repo
+A server for the party game "Sàn sụp" (branch `party-game`). Rules and netcode live in the world repo
 (`packages/party-net`); `apps/server/src/partySocket.ts` only owns sockets, the tick clock and abuse limits.
+Each room code is its own party (`/party/<CODE>`); a room exists while someone is in it (up to 32 rooms, 128 sockets).
 
     PORT=8789 HOST=0.0.0.0 ALLOWED_ORIGINS=http://192.168.1.20:5199 npm run party
 
-Open the web client with `?online=ws://<host>:8789/party&name=Tên` and press Enter to get ready.
+Open the web client's address (no parameters): type a name, then "Tạo phòng mới" or enter a friend's code. The page
+finds the server at port 8789 of its own host (`?server=ws://host:port/party` overrides). A shared link carries `?room=CODE`.
