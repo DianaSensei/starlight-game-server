@@ -9,13 +9,13 @@ import { describe, expect, it } from 'vitest';
  */
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 /** Folders whose source is checked. */
-const SOURCE_DIRS: string[] = ['packages', 'apps'];
+const SOURCE_DIRS: string[] = ['apps'];
 /** Rules code that the server runs too: no Math.random() or Date.now() (randomness and time are passed in). */
-const PURE_DIRS: string[] = ['packages/server-core/src'];
+const PURE_DIRS: string[] = [];
 /** Files in PURE_DIRS allowed to call Math.random(): the one place that wraps it for offline-only use. */
 const RANDOM_ALLOWED: string[] = [];
 /** Command-line programs that print to the terminal. */
-const CONSOLE_LOG_ALLOWED: string[] = ['apps/server/src/host.ts', 'apps/server/src/bots.ts', 'apps/server/src/partyHost.ts'];
+const CONSOLE_LOG_ALLOWED: string[] = ['apps/server/src/partyHost.ts'];
 /** Files already over MAX_LINES when the rule was set: to be split over time, not grown. */
 const BIG_FILES: string[] = [];
 const MAX_LINES = 800;
@@ -42,7 +42,7 @@ const hits = (re: RegExp, only: (rel: string) => boolean = () => true) =>
 
 describe('coding conventions (CONVENTIONS.md)', () => {
   it('finds the source it checks', () => {
-    expect(files.length).toBeGreaterThan(5);
+    expect(files.length).toBeGreaterThan(2);
   });
 
   it('uses no `any` outside tests', () => {

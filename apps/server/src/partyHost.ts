@@ -12,7 +12,7 @@ import { attachPartySocket } from './partySocket';
 
 let cfg;
 try {
-  cfg = readConfig({ ...process.env, PORT: process.env.PORT ?? '8789' });
+  cfg = readConfig(process.env);
 } catch (e) {
   console.error('Party host: ' + (e as Error).message);
   process.exit(1);

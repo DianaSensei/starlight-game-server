@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          submodules: true # game rules (sim, content, net-protocol) come from vendor/starlight-world
+          submodules: true # game rules (party-sim, party-net) come from vendor/starlight-world
       - uses: actions/setup-node@v4
         with:
           node-version: 22
