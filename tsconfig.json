@@ -1,7 +1,9 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["ES2022"],
+    "lib": [
+      "ES2022"
+    ],
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "strict": true,
@@ -10,13 +12,19 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "noEmit": true,
-    "types": ["node"],
+    "types": [
+      "node"
+    ],
     "paths": {
-      "@starlight/content/*": ["./vendor/starlight-world/packages/content/src/*"],
-      "@starlight/sim/*": ["./vendor/starlight-world/packages/sim/src/*"],
-      "@starlight/net-protocol": ["./vendor/starlight-world/packages/net-protocol/src/index.ts"],
-      "@starlight/server-core": ["./packages/server-core/src/index.ts"]
+      "@starlight/party-sim": [
+        "./vendor/starlight-world/packages/party-sim/src/index.ts"
+      ],
+      "@starlight/party-net": [
+        "./vendor/starlight-world/packages/party-net/src/index.ts"
+      ]
     }
   },
-  "include": ["packages/**/*.ts", "apps/**/*.ts"]
+  "include": [
+    "apps/**/*.ts"
+  ]
 }
