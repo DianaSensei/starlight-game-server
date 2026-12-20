@@ -59,3 +59,13 @@ The player who opens the game on the same machine as the server is the host (a c
 | `all` | The above, plus every character, online and saved | Settings, the backup |
 
 The host types `RESET`; every player sees a 15 s countdown (the host can cancel); then the server copies `players/` and `world.json` to `DATA_DIR/backups/<timestamp>/` (newest 10 kept) and wipes. If the backup fails nothing is wiped and the host is told. A reset is dropped if the room empties during the countdown. To restore, stop the server and copy a backup folder's contents back into `DATA_DIR`.
+
+
+## Party game (`npm run party`)
+
+A one-room server for the party game "Sàn sụp" (branch `party-game`). Rules and netcode live in the world repo
+(`packages/party-net`); `apps/server/src/partySocket.ts` only owns sockets, the tick clock and abuse limits.
+
+    PORT=8789 HOST=0.0.0.0 ALLOWED_ORIGINS=http://192.168.1.20:5199 npm run party
+
+Open the web client with `?online=ws://<host>:8789/party&name=Tên` and press Enter to get ready.

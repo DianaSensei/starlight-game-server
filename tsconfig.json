@@ -14,6 +14,8 @@
     "paths": {
       "@starlight/content/*": ["./vendor/starlight-world/packages/content/src/*"],
       "@starlight/sim/*": ["./vendor/starlight-world/packages/sim/src/*"],
+      "@starlight/party-sim": ["./vendor/starlight-world/packages/party-sim/src/index.ts"],
+      "@starlight/party-net": ["./vendor/starlight-world/packages/party-net/src/index.ts"],
       "@starlight/net-protocol": ["./vendor/starlight-world/packages/net-protocol/src/index.ts"],
       "@starlight/server-core": ["./packages/server-core/src/index.ts"]
     }

@@ -15,7 +15,7 @@ const PURE_DIRS: string[] = ['packages/server-core/src'];
 /** Files in PURE_DIRS allowed to call Math.random(): the one place that wraps it for offline-only use. */
 const RANDOM_ALLOWED: string[] = [];
 /** Command-line programs that print to the terminal. */
-const CONSOLE_LOG_ALLOWED: string[] = ['apps/server/src/host.ts', 'apps/server/src/bots.ts'];
+const CONSOLE_LOG_ALLOWED: string[] = ['apps/server/src/host.ts', 'apps/server/src/bots.ts', 'apps/server/src/partyHost.ts'];
 /** Files already over MAX_LINES when the rule was set: to be split over time, not grown. */
 const BIG_FILES: string[] = [];
 const MAX_LINES = 800;

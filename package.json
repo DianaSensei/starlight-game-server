@@ -8,6 +8,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "host": "esbuild apps/server/src/host.ts --bundle --platform=node --format=esm --external:ws --loader:.json=json --tsconfig=tsconfig.json --outfile=dist/host.mjs --log-level=error && node dist/host.mjs",
+    "party": "esbuild apps/server/src/partyHost.ts --bundle --platform=node --format=esm --external:ws --tsconfig=tsconfig.json --outfile=dist/partyHost.mjs --log-level=error && node dist/partyHost.mjs",
     "bots": "esbuild apps/server/src/bots.ts --bundle --platform=node --format=esm --external:ws --loader:.json=json --tsconfig=tsconfig.json --outfile=dist/bots.mjs --log-level=error && node dist/bots.mjs"
   },
   "dependencies": {
