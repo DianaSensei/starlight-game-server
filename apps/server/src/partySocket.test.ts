@@ -25,7 +25,7 @@ afterEach(async () => {
 });
 
 /** A real PartyClient on a real socket, updated 60 times a second. */
-function player(url: string, name: string, keys = () => ({ mx: 0, mz: 0, shove: false })) {
+function player(url: string, name: string, keys = () => ({ mx: 0, mz: 0, shove: false, dash: false })) {
   let ws!: WebSocket;
   const client = new PartyClient({ name, now: () => performance.now(), send: (raw) => ws?.readyState === WebSocket.OPEN && ws.send(raw) });
   const connect = () => {
@@ -56,7 +56,7 @@ async function until(fn: () => boolean, ms = 5000) {
 describe('party socket (real WebSocket)', () => {
   it('two clients join, ready up, play a round and see each other', async () => {
     const url = await start();
-    const a = player(url, 'An', () => ({ mx: 1, mz: 0, shove: false }));
+    const a = player(url, 'An', () => ({ mx: 1, mz: 0, shove: false, dash: false }));
     const b = player(url, 'Binh');
     await until(() => a.client.status === 'online' && b.client.status === 'online');
     await until(() => a.client.view().roster.length === 2 && b.client.view().roster.length === 2);
