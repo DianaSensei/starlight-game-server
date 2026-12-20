@@ -170,3 +170,34 @@ describe('party socket (real WebSocket)', () => {
     expect(host.client.view().game).toBe('sweep');
   });
 });
+
+describe('public room list', () => {
+  const get = async (url: string, origin?: string) => {
+    const r = await fetch(url, origin ? { headers: { origin } } : {});
+    return { status: r.status, cors: r.headers.get('access-control-allow-origin'), body: r.status === 200 ? await r.json() : null };
+  };
+
+  it('lists only rooms that asked for it, with who hosts and how many play', async () => {
+    const url = await start();
+    const base = url.replace('ws://', 'http://').replace('/party/ROOM1', '');
+    const pub = new PartyClient({ name: 'An', now: () => performance.now(), send: (raw) => wsA.send(raw), isPublic: true });
+    const wsA = new WebSocket(url.replace('ROOM1', 'PUB12'));
+    wsA.on('open', () => pub.onOpen());
+    wsA.on('message', (d) => pub.receive(d.toString('utf8')));
+    stoppers.push(() => wsA.terminate());
+    const priv = player(url.replace('ROOM1', 'PRIV1'), 'Bo');
+    await until(() => ps.publicRooms().length === 1 && priv.client.status === 'online');
+    const res = await get(`${base}/rooms`);
+    expect(res.status).toBe(200);
+    expect(res.cors).toBe('*');
+    expect(res.body).toEqual([{ code: 'PUB12', game: 'collapse', players: 1, max: 8, inRound: false, host: 'An' }]);
+  });
+
+  it('only answers pages whose origin may connect when origins are restricted', async () => {
+    const url = await start({ allowedOrigins: ['http://good.example'] });
+    const base = url.replace('ws://', 'http://').replace('/party/ROOM1', '');
+    expect((await get(`${base}/rooms`, 'http://good.example')).cors).toBe('http://good.example');
+    expect((await get(`${base}/rooms`, 'http://evil.example')).status).toBe(403);
+    expect((await get(`${base}/rooms`)).status).toBe(403);
+  });
+});

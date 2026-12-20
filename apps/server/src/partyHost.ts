@@ -19,6 +19,7 @@ try {
 }
 
 const http = createServer((_req, res) => {
+  if (res.headersSent) return; // /rooms is answered by the socket layer
   res.writeHead(200, { 'content-type': 'text/plain' });
   res.end('Party game host. Connect a game client to /party\n');
 });

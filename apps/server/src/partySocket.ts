@@ -3,10 +3,10 @@
  * `@starlight/party-net`. Many rooms: the code in the URL picks the party, and a room exists while someone is in it.
  */
 import { randomBytes } from 'node:crypto';
-import type { IncomingMessage, Server } from 'node:http';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { MAX_CLIENT_MESSAGE_CHARS, normalizeRoomCode, PartyRoom, type RoomOptions } from '@starlight/party-net';
+import { MAX_CLIENT_MESSAGE_CHARS, normalizeRoomCode, PartyRoom, type PublicRoomInfo, type RoomOptions } from '@starlight/party-net';
 import { TICK_HZ } from '@starlight/party-sim';
 
 export interface PartySocketOptions {
@@ -35,6 +35,8 @@ export interface PartySocket {
   roomOf(code: string): PartyRoom | undefined;
   readonly roomCount: number;
   readonly connections: number;
+  /** Rooms that asked to be listed, newest activity not tracked: at most 50. */
+  publicRooms(): PublicRoomInfo[];
   close(): Promise<void>;
 }
 
@@ -84,6 +86,35 @@ export function attachPartySocket(http: Server, opts: PartySocketOptions = {}): 
     wss.handleUpgrade(req, socket, head, (ws) => onConnection(ws, code));
   };
   http.on('upgrade', onUpgrade);
+
+  const publicRooms = (): PublicRoomInfo[] => {
+    const out: PublicRoomInfo[] = [];
+    for (const [code, r] of rooms) {
+      const info = r.publicInfo(code);
+      if (info) out.push(info);
+      if (out.length >= 50) break;
+    }
+    return out;
+  };
+  // GET /rooms: the public list, for the launcher. Another page may read it only if its origin may also connect.
+  const onRequest = (req: IncomingMessage, res: ServerResponse) => {
+    let pathname = '';
+    try {
+      pathname = new URL(req.url ?? '/', 'http://x').pathname;
+    } catch {
+      return;
+    }
+    if (pathname !== '/rooms') return;
+    const origin = req.headers.origin;
+    const mayRead = !allowedOrigins || (origin !== undefined && allowedOrigins.includes(origin));
+    if (!mayRead) {
+      res.writeHead(403).end();
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': allowedOrigins ? (origin as string) : '*', vary: 'Origin' });
+    res.end(JSON.stringify(req.method === 'GET' ? publicRooms() : []));
+  };
+  http.prependListener('request', onRequest);
 
   const alive = new WeakMap<WebSocket, boolean>();
   function onConnection(ws: WebSocket, code: string) {
@@ -151,6 +182,7 @@ export function attachPartySocket(http: Server, opts: PartySocketOptions = {}): 
     get roomCount() {
       return rooms.size;
     },
+    publicRooms,
     get connections() {
       return sockets.size;
     },
@@ -159,6 +191,7 @@ export function attachPartySocket(http: Server, opts: PartySocketOptions = {}): 
       clearInterval(sweep);
       clearInterval(heartbeat);
       http.off('upgrade', onUpgrade);
+      http.off('request', onRequest);
       for (const { ws } of sockets.values()) ws.terminate();
       await new Promise<void>((r) => wss.close(() => r()));
     },
